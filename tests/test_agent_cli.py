@@ -7,6 +7,8 @@ import sys
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory, TemporaryFile
 
 CMD = [sys.executable, "-m", "sqlwhy.agent_cli"]
 TOOL = "run_checks"
@@ -16,8 +18,14 @@ BAD = {"project": "private"}
 
 class AgentCliTests(unittest.TestCase):
     def setUp(self):
-        cfg = Path(__file__).resolve().parents[1] / "examples/audit/agent.toml"
-        self.scope = ["--project", str(cfg)]
+        root = Path(self.enterContext(TemporaryDirectory()))
+        demo = Path(__file__).resolve().parents[1] / "examples/audit"
+        folder = copytree(demo, root / "suite")
+        self.sql = folder / "cte_broken.sql"
+        self.scope = ["--project", str(folder / "agent.toml")]
+
+    def unsupported_query(self):
+        self.sql.write_text("EXPLAIN SELECT id FROM orders WHERE id = 'private_literal'")
 
     def test_json_and_discovery(self):
         def cli(*args, data=b""):
@@ -41,6 +49,11 @@ class AgentCliTests(unittest.TestCase):
             self.assertEqual((err.returncode, err.stdout), (2, b""))
             self.assertIn("error", json.loads(err.stderr))
             self.assertNotIn(b"private", err.stderr)
+        self.unsupported_query()
+        err = cli(*call, data=b"{}")
+        self.assertEqual((err.returncode, err.stdout), (2, b""))
+        self.assertIn("error", json.loads(err.stderr))
+        self.assertNotIn(b"private_literal", err.stderr)
 
     @unittest.skipUnless(find_spec("mcp"), "Install the mcp extra to test stdio")
     def test_mcp(self):
@@ -51,7 +64,8 @@ class AgentCliTests(unittest.TestCase):
         from mcp.client.stdio import stdio_client
 
         params = StdioServerParameters(command=CMD[0], args=[*CMD[1:], *self.scope, "--mcp"])
-        async with stdio_client(params) as streams:
+        logs = self.enterContext(TemporaryFile(mode="w+", encoding="utf-8"))
+        async with stdio_client(params, errlog=logs) as streams:
             async with ClientSession(*streams) as client:
                 info = await client.initialize()
                 self.assertEqual(info.serverInfo.name, "sqlwhy")
@@ -72,3 +86,9 @@ class AgentCliTests(unittest.TestCase):
                 selected = await client.call_tool(TOOL, {"names": [catalog["checks"][1]["name"]]})
                 self.assertEqual(selected.structuredContent["failed_checks"], 0)
                 self.assertEqual(len(selected.structuredContent["checks"]), 1)
+                self.unsupported_query()
+                failure = await client.call_tool(TOOL, {})
+                self.assertTrue(failure.isError)
+                self.assertNotIn("private_literal", str(failure))
+        logs.seek(0)
+        self.assertNotIn("private_literal", logs.read())

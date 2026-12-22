@@ -1,5 +1,8 @@
 """Count-only diagnostics for an operator-selected project. Only names and limit are agent inputs."""
 
+import logging
+from threading import get_ident
+
 from .project import _load_project, _run_checks
 from .query import UnsupportedSQLShape
 
@@ -90,6 +93,14 @@ def run_checks(project, names=None, *, limit=3) -> dict:
         checks = [c for c in checks if c[0] in selected]
         if len(checks) != len(selected):
             raise ValueError("Unknown check name. Use exact names from list_checks.")
+
+    # SQLGlot can log the original SQL before rejecting it. Leave unrelated callers' logs alone.
+    log, caller = logging.getLogger("sqlglot"), get_ident()
+
+    def other_thread(record):
+        return get_ident() != caller
+
+    log.addFilter(other_thread)
     try:
         for _, kind, args in checks:
             if kind == "audit":
@@ -101,3 +112,5 @@ def run_checks(project, names=None, *, limit=3) -> dict:
         raise ValueError("Unsupported audit query shape. Check the configured SQL and key projection.") from None
     except Exception:
         raise ValueError("Cannot execute checks. Verify configured sources, queries and columns.") from None
+    finally:
+        log.removeFilter(other_thread)

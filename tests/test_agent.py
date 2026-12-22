@@ -1,4 +1,6 @@
 import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from shutil import copytree
 
@@ -133,6 +135,23 @@ def test_original_project_reads_sql_before_sources(tmp_path):
     with pytest.raises(ValueError, match="Check 'one'.*missing.sql"):
         project.check_project(cfg)
     assert list_checks(cfg)["checks"][0]["name"] == "one"
+
+
+def test_parser_logging_is_local_to_the_call(monkeypatch, caplog):
+    log = logging.getLogger("sqlglot")
+    original = log.filters.copy()
+
+    def reject(*args):
+        log.warning("private query")
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(log.warning, "other caller").result()
+        raise ValueError("private query")
+
+    monkeypatch.setattr("sqlwhy.agent._run_checks", reject)
+    with pytest.raises(ValueError, match="Cannot execute"):
+        run_checks(DEMO)
+    assert log.filters == original
+    assert "other caller" in caplog.text and "private query" not in caplog.text
 
 
 @pytest.mark.parametrize("limit", [-1, True, 1.0, "1", MAX_LIMIT + 1])
