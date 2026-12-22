@@ -11,6 +11,14 @@ from .files import TABLE_NAME, open_db, open_tables
 from .query import UnsupportedSQLShape
 
 
+class _CheckFailure(Exception):
+    """Keep the configured name separate from the underlying diagnostic."""
+
+    def __init__(self, name, error):
+        self.name = name
+        self.error = error
+
+
 def _fields(data, required, optional=()):
     if not isinstance(data, dict):
         raise ValueError("Expected a TOML table.")
@@ -98,8 +106,7 @@ def _run_checks(checks, connect, limit):
                     result = diff_rows(con, **args, limit=limit)
                     fails = result["changed_keys"]
             except (ValueError, duckdb.Error) as err:
-                error_type = UnsupportedSQLShape if isinstance(err, UnsupportedSQLShape) else ValueError
-                raise error_type(f"Check {name!r}: {err}") from err
+                raise _CheckFailure(name, err) from err
             records.append(dict(name=name, type=kind, passed=fails == 0, result=result))
         con.commit()
     return dict(schema_version=1, failed_checks=sum(not r["passed"] for r in records), checks=records)
@@ -109,4 +116,9 @@ def check_project(path, *, limit=5) -> dict:
     """Execute all checks. Return complete results or raise on configuration/execution errors."""
     if type(limit) is not int or limit < 0:
         raise ValueError("limit must be a nonnegative integer.")
-    return _run_checks(*_load_project(path), limit)
+    try:
+        return _run_checks(*_load_project(path), limit)
+    except _CheckFailure as failure:
+        err = failure.error
+        error_type = UnsupportedSQLShape if isinstance(err, UnsupportedSQLShape) else ValueError
+        raise error_type(f"Check {failure.name!r}: {err}") from err
