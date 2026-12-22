@@ -27,6 +27,14 @@ class CheckError(ValueError):
         super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
 
 
+def _check_specific(err):
+    # Query validation can wrap a DuckDB error in one or more ValueErrors.
+    while isinstance(err, ValueError) and isinstance(err.__cause__, (ValueError, duckdb.Error)):
+        err = err.__cause__
+    return isinstance(err, (ValueError, FileNotFoundError, IsADirectoryError, NotADirectoryError,
+                            PermissionError, duckdb.ProgrammingError, duckdb.DataError, duckdb.NotSupportedError))
+
+
 def _suite(project):
     try:
         checks, connect = _load_project(project, read_sql=False)
@@ -127,9 +135,7 @@ def run_checks(project, names=None, *, limit=3) -> dict:
         message = ("Unsupported audit query shape. Check the configured SQL and key projection."
                    if isinstance(err, UnsupportedSQLShape) else
                    "Cannot execute checks. Verify configured sources, queries and columns.")
-        if isinstance(failure, _CheckFailure) and not isinstance(
-            err, (duckdb.ConnectionException, duckdb.TransactionException)
-        ):
+        if isinstance(failure, _CheckFailure) and _check_specific(err):
             raise CheckError(message, failure.name, limit) from None
         raise ValueError(message) from None
     finally:

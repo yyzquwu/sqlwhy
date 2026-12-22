@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from shutil import copytree
 
+import duckdb
 import pytest
 
 from sqlwhy import project
@@ -168,6 +169,20 @@ def test_original_project_reads_sql_before_sources(tmp_path):
         run_checks(cfg)
     assert not isinstance(err.value, CheckError)
     assert "one" not in str(err.value) and "absent.duckdb" not in str(err.value)
+
+
+@pytest.mark.parametrize("error", [duckdb.OutOfMemoryException, duckdb.InterruptException, duckdb.TransactionException])
+def test_database_failure_has_no_check_retry(monkeypatch, error):
+    def fail(*args, **kwargs):
+        if error is duckdb.TransactionException:
+            raise ValueError("private diagnostic") from error("private")
+        raise error("private")
+
+    monkeypatch.setattr(project, "audit_rows", fail)
+    with pytest.raises(ValueError, match="Cannot execute") as err:
+        run_checks(DEMO)
+    assert not isinstance(err.value, CheckError)
+    assert "private" not in str(err.value) and "Retry" not in str(err.value)
 
 
 def test_parser_logging_is_local_to_the_call(monkeypatch, caplog):
