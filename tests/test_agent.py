@@ -171,6 +171,25 @@ def test_original_project_reads_sql_before_sources(tmp_path):
     assert "one" not in str(err.value) and "absent.duckdb" not in str(err.value)
 
 
+def test_saved_view_cannot_read_external_file_but_identifies_the_diff(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("private.csv").write_text("id\n1\n")
+    with duckdb.connect("data.duckdb") as con:
+        con.execute("CREATE TABLE original AS SELECT 1 AS id")
+        con.execute("CREATE VIEW saved AS SELECT * FROM read_csv_auto('private.csv')")
+    cfg = Path("checks.toml")
+    cfg.write_text('version=1\ndatabase="data.duckdb"\n[[checks]]\nname="compare"\ntype="diff"\n'
+                   'before="original"\nafter="saved"\nkey="id"\n')
+    with pytest.raises(CheckError) as err:
+        run_checks(cfg)
+    assert err.value.retry == {"names": ["compare"], "limit": 3}
+    assert all(s not in str(err.value) for s in ("private.csv", "saved", "read_csv", "data.duckdb"))
+    with duckdb.connect("data.duckdb") as con:
+        con.execute("DROP VIEW saved")
+        con.execute("CREATE TABLE saved AS SELECT * FROM original")
+    assert run_checks(cfg, **err.value.retry)["failed_checks"] == 0
+
+
 @pytest.mark.parametrize("error", [duckdb.OutOfMemoryException, duckdb.InterruptException, duckdb.TransactionException])
 def test_database_failure_has_no_check_retry(monkeypatch, error):
     def fail(*args, **kwargs):

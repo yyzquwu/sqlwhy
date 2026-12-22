@@ -32,7 +32,8 @@ def _check_specific(err):
     while isinstance(err, ValueError) and isinstance(err.__cause__, (ValueError, duckdb.Error)):
         err = err.__cause__
     return isinstance(err, (ValueError, FileNotFoundError, IsADirectoryError, NotADirectoryError,
-                            PermissionError, duckdb.ProgrammingError, duckdb.DataError, duckdb.NotSupportedError))
+                            PermissionError, duckdb.PermissionException, duckdb.ProgrammingError,
+                            duckdb.DataError, duckdb.NotSupportedError))
 
 
 def _suite(project):
