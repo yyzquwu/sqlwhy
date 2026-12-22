@@ -1,9 +1,12 @@
 """Count-only diagnostics for an operator-selected project. Only names and limit are agent inputs."""
 
+import json
 import logging
 from threading import get_ident
 
-from .project import _load_project, _run_checks
+import duckdb
+
+from .project import _CheckFailure, _load_project, _run_checks
 from .query import UnsupportedSQLShape
 
 MAX_CHECKS = 32
@@ -14,6 +17,14 @@ MAX_STAGES = 8
 _AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "violation_count")
 _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
          "decreased_keys", "modified_keys", "changed_keys")
+
+
+class CheckError(ValueError):
+    """A configured check could not run. Retry with run_checks(project, **error.retry)."""
+
+    def __init__(self, message, name, limit):
+        self.retry = {"names": [name], "limit": limit}
+        super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
 
 
 def _suite(project):
@@ -102,15 +113,24 @@ def run_checks(project, names=None, *, limit=3) -> dict:
 
     log.addFilter(other_thread)
     try:
-        for _, kind, args in checks:
+        for name, kind, args in checks:
             if kind == "audit":
-                args["sql"] = args["sql"].read_text(encoding="utf-8-sig")
+                try:
+                    args["sql"] = args["sql"].read_text(encoding="utf-8-sig")
+                except (OSError, ValueError) as err:
+                    raise _CheckFailure(name, err) from err
         report = _run_checks(checks, connect, limit)
         return dict(schema_version=1, failed_checks=report["failed_checks"],
                     checks=[_summary(row) for row in report["checks"]])
-    except UnsupportedSQLShape:
-        raise ValueError("Unsupported audit query shape. Check the configured SQL and key projection.") from None
-    except Exception:
-        raise ValueError("Cannot execute checks. Verify configured sources, queries and columns.") from None
+    except Exception as failure:
+        err = failure.error if isinstance(failure, _CheckFailure) else failure
+        message = ("Unsupported audit query shape. Check the configured SQL and key projection."
+                   if isinstance(err, UnsupportedSQLShape) else
+                   "Cannot execute checks. Verify configured sources, queries and columns.")
+        if isinstance(failure, _CheckFailure) and not isinstance(
+            err, (duckdb.ConnectionException, duckdb.TransactionException)
+        ):
+            raise CheckError(message, failure.name, limit) from None
+        raise ValueError(message) from None
     finally:
         log.removeFilter(other_thread)

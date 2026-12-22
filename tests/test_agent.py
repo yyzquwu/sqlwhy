@@ -7,7 +7,7 @@ from shutil import copytree
 import pytest
 
 from sqlwhy import project
-from sqlwhy.agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, MAX_STAGES, list_checks, run_checks
+from sqlwhy.agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, MAX_STAGES, CheckError, list_checks, run_checks
 
 DEMO = Path(__file__).resolve().parents[1] / "examples/audit/sqlwhy.toml"
 
@@ -65,7 +65,7 @@ def test_private_diff_selection_and_errors(tmp_path):
 private_old = "old.csv"
 private_new = "new.csv"
 [[checks]]
-name = "audit"
+name = "order coverage"
 type = "audit"
 key = "private_id"
 sql = "private.sql"
@@ -87,16 +87,28 @@ value = "private_amt"
         dict(name="compare", type="diff", passed=False, result=dict(
             before_rows=2, after_rows=2, changed_keys=3, added_keys=1, removed_keys=1, modified_keys=1,
             decreased_keys=0, increased_keys=0, examples=[dict(change="modified", before_rows=1, after_rows=1)]))])
-    with pytest.raises(ValueError, match="Cannot execute"):
-        run_checks(cfg)
+
+    def assert_failure(name, reason="Cannot execute"):
+        with pytest.raises(CheckError, match=reason) as err:
+            run_checks(cfg)
+        assert err.value.retry == {"names": [name], "limit": 3}
+        message = str(err.value)
+        assert name in message
+        assert all(other not in message for other in ("order coverage", "compare") if other != name)
+        assert all(s not in message for s in ("private", "secret", "SELECT", "EXPLAIN", str(tmp_path),
+                                               "Catalog Error", "Unknown value", "violation_count", "failed_checks"))
+
+    assert_failure("order coverage")
     sql = tmp_path / "private.sql"
     sql.write_text("SELECT private_id FROM private_old WHERE private_amt = 'private_literal'")
-    output = json.dumps(run_checks(cfg, ["audit"]))
+    output = json.dumps(run_checks(cfg, ["order coverage"]))
     assert all(s not in output for s in ("secret", "private", "past", "gone", "SELECT", "samples"))
+    (tmp_path / "new.csv").write_text("private_id,private_other\nsecret1,current\n")
+    assert_failure("compare")
+    sql.write_text("SELECT DISTINCT private_id FROM private_old")
+    assert_failure("order coverage", "Unsupported audit query shape")
     sql.write_text("SELECT private_id FROM private_missing")
-    with pytest.raises(ValueError) as err:
-        run_checks(cfg)
-    assert "private" not in str(err.value) and str(tmp_path) not in str(err.value)
+    assert_failure("order coverage")
     cfg.write_text("private_bad_config = 1")
     with pytest.raises(ValueError, match="Cannot load") as err:
         list_checks(cfg)
@@ -117,6 +129,22 @@ def test_unknown_name_rejects_entire_selection(monkeypatch):
     assert "private_typo" not in str(err.value)
 
 
+def test_retry_round_trips_quoted_name_and_totals_only(tmp_path):
+    cfg = tmp_path / "checks.toml"
+    name = 'Check "Q1"\nsummary'
+    cfg.write_text('version=1\ntables.items="data.csv"\n[[checks]]\ntype="audit"\nkey="id"\n'
+                   'expect_rows=1\nsql="query.sql"\nname=' + json.dumps(name))
+    (tmp_path / "data.csv").write_text("id\n1\n")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, limit=0)
+    retry = failure.value.retry
+    assert retry == {"names": [name], "limit": 0}
+    assert json.dumps(retry) in str(failure.value) and "\n" not in str(failure.value)
+    (tmp_path / "query.sql").write_text("SELECT id FROM items WHERE id > 1")
+    result = run_checks(cfg, **retry)["checks"][0]["result"]
+    assert result["violation_count"] == 1 and result["examples"] == []
+
+
 def test_guarded_filter_cannot_be_mislabeled_as_null(tmp_path):
     cfg = tmp_path / "sqlwhy.toml"
     cfg.write_text('version=1\ntables.items="input.csv"\n[[checks]]\nname="keep"\ntype="audit"\n'
@@ -135,6 +163,11 @@ def test_original_project_reads_sql_before_sources(tmp_path):
     with pytest.raises(ValueError, match="Check 'one'.*missing.sql"):
         project.check_project(cfg)
     assert list_checks(cfg)["checks"][0]["name"] == "one"
+    (tmp_path / "missing.sql").write_text("SELECT id FROM orders")
+    with pytest.raises(ValueError, match="Cannot execute") as err:
+        run_checks(cfg)
+    assert not isinstance(err.value, CheckError)
+    assert "one" not in str(err.value) and "absent.duckdb" not in str(err.value)
 
 
 def test_parser_logging_is_local_to_the_call(monkeypatch, caplog):

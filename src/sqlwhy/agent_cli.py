@@ -7,7 +7,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from .agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, list_checks, run_checks
+from .agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, CheckError, list_checks, run_checks
 
 _CHECKS = {"type": "array", "maxItems": MAX_CHECKS, "items": {"type": "object", "required": ["name", "type"]}}
 _TOOLS = {
@@ -104,7 +104,10 @@ def main():
         print(json.dumps(_call(opts.call, args, project), separators=(",", ":")))
         return 0
     except ValueError as err:
-        print(json.dumps({"schema_version": 1, "error": str(err)}), file=sys.stderr)
+        error = {"schema_version": 1, "error": str(err)}
+        if isinstance(err, CheckError):
+            error["retry"] = err.retry
+        print(json.dumps(error), file=sys.stderr)
         return 2
 
 

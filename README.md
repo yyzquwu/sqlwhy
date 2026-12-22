@@ -50,7 +50,11 @@ echo '{}' | sqlwhy-agent --project examples/audit/agent.toml --call list_checks
 echo '{"names":["before","after"],"limit":2}' | sqlwhy-agent --project examples/audit/agent.toml --call run_checks
 ```
 
-`before` reports two violations. One example grows from one row to two at a join. The other loses its only row to a filter with an unknown SQL truth value. `after` passes. The agent can rerun just one check after an edit by passing its name in `names`.
+`before` reports two violations. One example grows from one row to two at a join. The other loses its only row to a filter with an unknown SQL truth value. `after` passes.
+
+If one check cannot run, the agent returns an error without partial results. A missing SQL file for `before` in the example above gives you `{"names":["before"],"limit":2}` to retry just that check after a fix. The original example limit carries over, including zero.
+
+The JSON command puts these arguments in `retry` on stderr. MCP includes them in the error text. In Python, catch `sqlwhy.agent.CheckError` as `err` and call `run_checks(project, **err.retry)`. Project and connection errors omit the retry arguments.
 
 For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) client, install `python -m pip install ".[mcp]"` from this checkout. Set the executable and project paths in the client's stdio configuration.
 

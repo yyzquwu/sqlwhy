@@ -21,11 +21,17 @@ class AgentCliTests(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         demo = Path(__file__).resolve().parents[1] / "examples/audit"
         folder = copytree(demo, root / "suite")
-        self.sql = folder / "cte_broken.sql"
+        self.sql = folder / "cte_report.sql"
         self.scope = ["--project", str(folder / "agent.toml")]
 
     def unsupported_query(self):
         self.sql.write_text("EXPLAIN SELECT id FROM orders WHERE id = 'private_literal'")
+
+    def assert_unsupported_query(self, message):
+        self.assertIn("Cannot execute checks", message)
+        self.assertEqual(json.loads(message.split("Retry with ", 1)[1]), {"names": ["after"], "limit": 3})
+        for hidden in ("before", "EXPLAIN", "SELECT", self.sql.name, "o.id", "violation_count", "failed_checks"):
+            self.assertNotIn(hidden, message)
 
     def test_json_and_discovery(self):
         def cli(*args, data=b""):
@@ -53,7 +59,9 @@ class AgentCliTests(unittest.TestCase):
         self.unsupported_query()
         err = cli(*call, data=b"{}")
         self.assertEqual((err.returncode, err.stdout), (2, b""))
-        self.assertIn("error", json.loads(err.stderr))
+        failure = json.loads(err.stderr)
+        self.assertEqual(failure["retry"], {"names": ["after"], "limit": 3})
+        self.assert_unsupported_query(failure["error"])
         self.assertNotIn(b"private_literal", err.stderr)
 
     @unittest.skipUnless(find_spec("mcp"), "Install the mcp extra to test stdio")
@@ -92,6 +100,8 @@ class AgentCliTests(unittest.TestCase):
                 self.unsupported_query()
                 failure = await client.call_tool(TOOL, {})
                 self.assertTrue(failure.isError)
+                self.assertIsNone(failure.structuredContent)
+                self.assert_unsupported_query(failure.content[0].text)
                 self.assertNotIn("private_literal", str(failure))
         logs.seek(0)
         self.assertNotIn("private_literal", logs.read())
