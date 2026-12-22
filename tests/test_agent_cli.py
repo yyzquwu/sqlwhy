@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 CMD = [sys.executable, "-m", "sqlwhy.agent_cli"]
 TOOL = "run_checks"
-ARGS = {"limit": 1}
+ARGS = {"limit": 1.0}
 BAD = {"project": "private"}
 
 
@@ -43,8 +43,9 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(result["schema_version"], 1)
         self.assertEqual(result["failed_checks"], 1)
         self.assertEqual(result["checks"][0]["result"]["violation_count"], 2)
+        self.assertEqual(len(result["checks"][0]["result"]["examples"]), 1)
         self.assertNotIn("order_id", str(result))
-        for raw in (b"{", b"[]", b" " * 65537, json.dumps(BAD).encode()):
+        for raw in (b"{", b"[]", b" " * 65537, b'{"limit":1.5}', b'{"limit":true}', json.dumps(BAD).encode()):
             err = cli(*call, data=raw)
             self.assertEqual((err.returncode, err.stdout), (2, b""))
             self.assertIn("error", json.loads(err.stderr))
@@ -82,6 +83,8 @@ class AgentCliTests(unittest.TestCase):
                 data = reply.structuredContent
                 self.assertEqual(data, json.loads(reply.content[0].text))
                 self.assertEqual(data["failed_checks"], 1)
+                self.assertEqual(len(data["checks"][0]["result"]["examples"]), 1)
+                self.assertTrue((await client.call_tool(TOOL, {"limit": 1.5})).isError)
                 self.assertEqual(data["checks"][0]["result"]["examples"][0]["changes"][0]["stage"], "join")
                 selected = await client.call_tool(TOOL, {"names": [catalog["checks"][1]["name"]]})
                 self.assertEqual(selected.structuredContent["failed_checks"], 0)

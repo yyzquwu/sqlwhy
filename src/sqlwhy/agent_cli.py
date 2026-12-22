@@ -43,6 +43,9 @@ def _call(name, args, project):
         raise ValueError("Check the required and allowed arguments in the tool schema.")
     if "names" in args and args["names"] is None:
         raise ValueError("Omit names for all checks or provide a nonempty list.")
+    # JSON Schema considers 2 and 2.0 the same integer. Keep the Python API strict.
+    if isinstance(limit := args.get("limit"), float) and limit.is_integer():
+        args = {**args, "limit": int(limit)}
     return list_checks(project) if name == "list_checks" else run_checks(project, **args)
 
 
