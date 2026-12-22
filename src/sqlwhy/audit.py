@@ -52,7 +52,8 @@ def _audit_sql(plan, key_col, index, width, text_key, statement_sql=None, relati
     """
 
 
-def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 5) -> dict:
+def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 5, *,
+               _sample_inputs=True) -> dict:
     """Count all source-key violations and trace at most `limit` examples in key order.
 
     Use a DuckDB transaction if concurrent writes could change data between the
@@ -95,8 +96,8 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
 
     examples = []
     if samples:
-        prepared = (_prepare_chain_trace(connection, chain) if steps is not None
-                    else _prepare_trace(connection, plan, key_col))
+        prepared = (_prepare_chain_trace(connection, chain, sample_inputs=_sample_inputs) if steps is not None
+                    else _prepare_trace(connection, plan, key_col, sample_inputs=_sample_inputs))
         for sample in samples:
             value = sample["value"]
             trace = (_trace_chain(connection, chain, key, value, prepared) if steps is not None

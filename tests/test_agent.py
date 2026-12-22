@@ -7,7 +7,7 @@ from shutil import copytree
 import duckdb
 import pytest
 
-from sqlwhy import project
+from sqlwhy import engine, project
 from sqlwhy.agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, MAX_STAGES, CheckError, list_checks, run_checks
 
 DEMO = Path(__file__).resolve().parents[1] / "examples/audit/sqlwhy.toml"
@@ -57,6 +57,24 @@ def test_cte_fanout_and_filter(tmp_path):
         result = run_checks(cfg, [audit["name"]], limit=limit)["checks"][0]["result"]
         assert result["violation_count"] == 2 and len(result["examples"]) == limit
     assert all(s not in json.dumps(report) for s in ("41", "42", "settled", "status", "order_id", "o.id", "sql"))
+
+
+def test_agent_skips_predicate_samples(monkeypatch):
+    cfg = DEMO.with_name("agent.toml")
+    samples = []
+    where_stage = engine._where_stage
+
+    def record(plan, joined, stats):
+        stage = where_stage(plan, joined, stats)
+        samples.extend(stage["samples"])
+        return stage
+
+    monkeypatch.setattr(engine, "_where_stage", record)
+    result = run_checks(cfg, ["before"])["checks"][0]["result"]
+    assert result["examples"][1]["changes"][-1]["unknown_rows"] == 1
+    assert not samples
+    project.check_project(cfg)
+    assert samples
 
 
 def test_private_diff_selection_and_errors(tmp_path):

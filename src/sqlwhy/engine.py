@@ -217,15 +217,17 @@ def _where_stage(plan: Query, joined: int, stats: list) -> dict:
     }
 
 
-def _prepare_trace(connection, plan, key_col, prefix=""):
+def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
     columns, types = _sample_columns(connection, plan, prefix)
+    # Count-only callers still need bound types to classify guarded predicates.
     text_inputs = tuple(i for i, kind in enumerate(types.values()) if kind == "VARCHAR")
-    return columns, needs_native_guard(plan.where_expr, types), text_inputs
+    return columns, needs_native_guard(plan.where_expr, types), text_inputs, sample_inputs
 
 
 def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=()):
-    columns, native_only, text_inputs = prepared
-    statement, args = _scan(plan, key_col, columns, native_only=native_only, null_key=value is None,
+    columns, native_only, text_inputs, sample_inputs = prepared
+    statement, args = _scan(plan, key_col, columns if sample_inputs else [],
+                            native_only=native_only, null_key=value is None,
                             text_inputs=text_inputs, prefix=prefix, relations=relations)
     stats = connection.execute(statement, [value] * args).fetchone()
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
@@ -308,8 +310,9 @@ def _bind_chain(connection, steps, key):
     return _BoundChain(tuple(bound), key_type, indices[0], len(report), relations)
 
 
-def _prepare_chain_trace(connection, chain):
-    return [_prepare_trace(connection, step.query, key_col, step.prefix_sql) for step, key_col in chain.steps]
+def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
+    return [_prepare_trace(connection, step.query, key_col, step.prefix_sql, sample_inputs=sample_inputs)
+            for step, key_col in chain.steps]
 
 
 def _trace_chain(connection, chain, key, value, prepared):
