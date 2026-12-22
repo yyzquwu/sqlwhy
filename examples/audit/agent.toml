@@ -1,0 +1,19 @@
+version = 1
+
+[tables]
+orders = "orders.csv"
+payments = "payments.csv"
+
+[[checks]]
+name = "before"
+type = "audit"
+sql = "cte_broken.sql"
+key = "o.id"
+expect_rows = 1
+
+[[checks]]
+name = "after"
+type = "audit"
+sql = "cte_report.sql"
+key = "o.id"
+expect_rows = 1

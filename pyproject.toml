@@ -19,9 +19,11 @@ Issues = "https://github.com/yyzquwu/sqlwhy/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
+mcp = ["mcp>=1.26,<2"]
 
 [project.scripts]
 sqlwhy = "sqlwhy.cli:main"
+sqlwhy-agent = "sqlwhy.agent_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
