@@ -126,6 +126,7 @@ def run_checks(project, names=None, *, limit=3) -> dict:
             if kind == "audit":
                 try:
                     args["sql"] = args["sql"].read_text(encoding="utf-8-sig")
+                    args["_sample_inputs"] = False
                 except (OSError, ValueError) as err:
                     raise _CheckFailure(name, err) from err
         report = _run_checks(checks, connect, limit)
