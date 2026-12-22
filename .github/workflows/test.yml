@@ -45,6 +45,13 @@ jobs:
       - run: python -m pip install ".[test]"
       - run: python -m pip check
       - run: python -m pytest -q
+      - name: Exercise the installed agent with a local MCP client
+        if: matrix.python == '3.12'
+        run: |
+          python -m pip install ".[mcp]"
+          python -m pip check
+          sqlwhy-agent --describe
+          python -I -m unittest discover -s tests -p test_agent_cli.py
       - run: sqlwhy demo
       - name: Run the checked-in report checks
         shell: bash

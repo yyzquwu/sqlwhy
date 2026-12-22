@@ -1,0 +1,103 @@
+"""Count-only diagnostics for an operator-selected project. Only names and limit are agent inputs."""
+
+from .project import _load_project, _run_checks
+from .query import UnsupportedSQLShape
+
+MAX_CHECKS = 32
+MAX_NAME = 128
+MAX_LIMIT = 5
+MAX_STAGES = 8
+
+_AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "violation_count")
+_DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
+         "decreased_keys", "modified_keys", "changed_keys")
+
+
+def _suite(project):
+    try:
+        checks, connect = _load_project(project, read_sql=False)
+    except (OSError, TypeError, ValueError):
+        raise ValueError("Cannot load the configured project. Check its TOML and file access.") from None
+    if len(checks) > MAX_CHECKS or any(len(name) > MAX_NAME for name, _, _ in checks):
+        raise ValueError(f"Configure at most {MAX_CHECKS} checks with names up to {MAX_NAME} characters.")
+    return checks, connect
+
+
+def list_checks(project) -> dict:
+    """List configured expectations without reading SQL or opening data sources."""
+    checks, _ = _suite(project)
+    return dict(schema_version=1, checks=[
+        dict(name=name, type=kind, expected_rows=args["expected_rows"]) if kind == "audit"
+        else dict(name=name, type=kind, compare_values="value" in args)
+        for name, kind, args in checks
+    ])
+
+
+def _trace(example):
+    # Index 0 is the source. Keep unmatched joins even when fanout masks the loss.
+    stages = example["stages"]
+    changes, count = [], 0
+    for i, s in enumerate(stages):
+        if not i or (s["before"] == s["after"] and not s.get("unmatched_source_rows")):
+            continue
+        count += 1
+        if count > MAX_STAGES:
+            continue
+        change = dict(index=i, stage=s["stage"], before=s["before"], after=s["after"])
+        if s["stage"] == "join":
+            change.update(join_kind=s["join_kind"], matched_pairs=s["matched_pairs"],
+                          unmatched_source_rows=s["unmatched_source_rows"])
+        else:
+            truth = s["truth_counts"]
+            if "UNCLASSIFIED" in truth:
+                change["unclassified_rows"] = truth["UNCLASSIFIED"]
+            else:
+                change.update(false_rows=truth["FALSE"], unknown_rows=truth["UNKNOWN"])
+        changes.append(change)
+    return dict(source_rows=stages[0]["after"], output_rows=example["output_rows"],
+                change_count=count, changes=changes)
+
+
+def _diff(example):
+    b, a = example["before_rows"], example["after_rows"]
+    if not a or not b:
+        change = "added" if a else "removed"
+    else:
+        change = "modified" if a == b else "increased" if a > b else "decreased"
+    return dict(change=change, before_rows=b, after_rows=a)
+
+
+def _summary(row):
+    name, kind, result = row["name"], row["type"], row["result"]
+    audit = kind == "audit"
+    counts = {k: result[k] for k in (_AUDIT if audit else _DIFF) if k in result}
+    counts["examples"] = list(map(_trace if audit else _diff, result["examples"]))
+    return dict(name=name, type=kind, passed=row["passed"], result=counts)
+
+
+def run_checks(project, names=None, *, limit=3) -> dict:
+    """Run all or a nonempty exact selection in project order on one read-only snapshot."""
+    if type(limit) is not int or not 0 <= limit <= MAX_LIMIT:
+        raise ValueError(f"limit must be an integer from 0 to {MAX_LIMIT}.")
+    checks, connect = _suite(project)
+    if names is not None:
+        if (not isinstance(names, list) or not 1 <= len(names) <= MAX_CHECKS
+                or any(not isinstance(n, str) or len(n) > MAX_NAME or not n.strip() for n in names)):
+            raise ValueError(f"Use 1 to {MAX_CHECKS} distinct names from list_checks or omit names for all.")
+        selected = set(names)
+        if len(selected) != len(names):
+            raise ValueError("Use distinct names from list_checks.")
+        checks = [c for c in checks if c[0] in selected]
+        if len(checks) != len(selected):
+            raise ValueError("Unknown check name. Use exact names from list_checks.")
+    try:
+        for _, kind, args in checks:
+            if kind == "audit":
+                args["sql"] = args["sql"].read_text(encoding="utf-8-sig")
+        report = _run_checks(checks, connect, limit)
+        return dict(schema_version=1, failed_checks=report["failed_checks"],
+                    checks=[_summary(row) for row in report["checks"]])
+    except UnsupportedSQLShape:
+        raise ValueError("Unsupported audit query shape. Check the configured SQL and key projection.") from None
+    except Exception:
+        raise ValueError("Cannot execute checks. Verify configured sources, queries and columns.") from None

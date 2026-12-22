@@ -1,0 +1,160 @@
+import json
+from pathlib import Path
+from shutil import copytree
+
+import pytest
+
+from sqlwhy import project
+from sqlwhy.agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, MAX_STAGES, list_checks, run_checks
+
+DEMO = Path(__file__).resolve().parents[1] / "examples/audit/sqlwhy.toml"
+
+
+def test_demo_one_snapshot(monkeypatch):
+    listed = list_checks(DEMO)
+    audit, diff = listed["checks"]
+    assert listed["schema_version"] == 1
+    assert audit == dict(name="Keep every order in the payment report", type="audit", expected_rows=1)
+    assert diff == dict(name="Input order IDs match the saved snapshot", type="diff", compare_values=False)
+    calls = []
+
+    def record(fn):
+        def run(con, **args):
+            calls.append((con, con.execute("SELECT current_transaction_id()").fetchone()))
+            return fn(con, **args)
+        return run
+
+    monkeypatch.setattr(project, "audit_rows", record(project.audit_rows))
+    monkeypatch.setattr(project, "diff_rows", record(project.diff_rows))
+    report = run_checks(DEMO)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert report["schema_version"] == 1 and report["failed_checks"] == 0
+    assert all(r["passed"] for r in report["checks"])
+    assert report["checks"][0]["result"]["source_keys"] == 2
+
+
+def test_cte_fanout_and_filter(tmp_path):
+    cfg = copytree(DEMO.parent, tmp_path / "audit") / DEMO.name
+    cfg.write_text(cfg.read_text().replace("cte_report.sql", "cte_broken.sql").replace("../orders", "orders"))
+    report = run_checks(cfg)
+    audit, diff = report["checks"]
+    assert report["failed_checks"] == 1 and not audit["passed"] and diff["passed"]
+    assert audit["result"] == dict(
+        source_rows=2, source_keys=2, report_rows=2, expected_rows=1, violation_count=2,
+        examples=[
+            dict(source_rows=1, output_rows=2, change_count=1, changes=[
+                dict(index=1, stage="join", before=1, after=2, join_kind="left",
+                     matched_pairs=2, unmatched_source_rows=0)]),
+            dict(source_rows=1, output_rows=0, change_count=2, changes=[
+                dict(index=1, stage="join", before=1, after=1, join_kind="left",
+                     matched_pairs=0, unmatched_source_rows=1),
+                dict(index=2, stage="where", before=1, after=0, false_rows=0, unknown_rows=1)]),
+        ])
+    for limit in (0, 1):
+        result = run_checks(cfg, [audit["name"]], limit=limit)["checks"][0]["result"]
+        assert result["violation_count"] == 2 and len(result["examples"]) == limit
+    assert all(s not in json.dumps(report) for s in ("41", "42", "settled", "status", "order_id", "o.id", "sql"))
+
+
+def test_private_diff_selection_and_errors(tmp_path):
+    cfg = tmp_path / "private.toml"
+    cfg.write_text('''version = 1
+[tables]
+private_old = "old.csv"
+private_new = "new.csv"
+[[checks]]
+name = "audit"
+type = "audit"
+key = "private_id"
+sql = "private.sql"
+expect_rows = 1
+[[checks]]
+name = "compare"
+type = "diff"
+before = "private_old"
+after = "private_new"
+key = "private_id"
+value = "private_amt"
+''')
+    assert list_checks(cfg)["checks"][1] == dict(name="compare", type="diff", compare_values=True)
+    header = "private_id,private_amt\n"
+    (tmp_path / "old.csv").write_text(header + "secret1,past\nsecret2,gone\n")
+    (tmp_path / "new.csv").write_text(header + "secret1,current\nsecret3,added\n")
+    report = run_checks(cfg, ["compare"], limit=1)
+    assert report == dict(schema_version=1, failed_checks=1, checks=[
+        dict(name="compare", type="diff", passed=False, result=dict(
+            before_rows=2, after_rows=2, changed_keys=3, added_keys=1, removed_keys=1, modified_keys=1,
+            decreased_keys=0, increased_keys=0, examples=[dict(change="modified", before_rows=1, after_rows=1)]))])
+    with pytest.raises(ValueError, match="Cannot execute"):
+        run_checks(cfg)
+    sql = tmp_path / "private.sql"
+    sql.write_text("SELECT private_id FROM private_old WHERE private_amt = 'private_literal'")
+    output = json.dumps(run_checks(cfg, ["audit"]))
+    assert all(s not in output for s in ("secret", "private", "past", "gone", "SELECT", "samples"))
+    sql.write_text("SELECT private_id FROM private_missing")
+    with pytest.raises(ValueError) as err:
+        run_checks(cfg)
+    assert "private" not in str(err.value) and str(tmp_path) not in str(err.value)
+    cfg.write_text("private_bad_config = 1")
+    with pytest.raises(ValueError, match="Cannot load") as err:
+        list_checks(cfg)
+    assert "private" not in str(err.value)
+
+
+@pytest.mark.parametrize("names", [[], "audit", [1], [""], [" "], ["x", "x"], ["x" * (MAX_NAME + 1)],
+                                   list(map(str, range(MAX_CHECKS + 1)))])
+def test_invalid_names(names):
+    with pytest.raises(ValueError, match="distinct names"):
+        run_checks(DEMO, names)
+
+
+def test_unknown_name_rejects_entire_selection(monkeypatch):
+    monkeypatch.setattr(project, "open_tables", lambda _: pytest.fail("opened data before validation"))
+    with pytest.raises(ValueError, match="Unknown check name") as err:
+        run_checks(DEMO, [list_checks(DEMO)["checks"][0]["name"], "private_typo"])
+    assert "private_typo" not in str(err.value)
+
+
+def test_guarded_filter_cannot_be_mislabeled_as_null(tmp_path):
+    cfg = tmp_path / "sqlwhy.toml"
+    cfg.write_text('version=1\ntables.items="input.csv"\n[[checks]]\nname="keep"\ntype="audit"\n'
+                   'key="id"\nexpect_rows=1\nsql="report.sql"\n')
+    (tmp_path / "input.csv").write_text("id,payload\n1,bad\n2,2\n")
+    (tmp_path / "report.sql").write_text(
+        "SELECT id FROM items WHERE payload <> 'bad' AND CAST(payload AS INTEGER) > 0")
+    row = run_checks(cfg)["checks"][0]["result"]["examples"][0]
+    assert row["changes"] == [dict(index=1, stage="where", before=1, after=0, unclassified_rows=1)]
+
+
+def test_original_project_reads_sql_before_sources(tmp_path):
+    cfg = tmp_path / "project.toml"
+    cfg.write_text('version=1\ndatabase="absent.duckdb"\n[[checks]]\nname="one"\ntype="audit"\n'
+                   'sql="missing.sql"\nkey="id"\nexpect_rows=1\n')
+    with pytest.raises(ValueError, match="Check 'one'.*missing.sql"):
+        project.check_project(cfg)
+    assert list_checks(cfg)["checks"][0]["name"] == "one"
+
+
+@pytest.mark.parametrize("limit", [-1, True, 1.0, "1", MAX_LIMIT + 1])
+def test_invalid_limit(limit):
+    with pytest.raises(ValueError, match="limit"):
+        run_checks(DEMO, limit=limit)
+
+
+def test_bounded_stages_and_project(tmp_path):
+    cfg = tmp_path / "sqlwhy.toml"
+    header = 'version=1\ntables.t0="data.csv"\n'
+    check = '[[checks]]\ntype="audit"\nsql="report.sql"\nkey="id"\nexpect_rows=1\nname="{}"\n'
+    for names in (["x" * (MAX_NAME + 1)], range(MAX_CHECKS + 1)):
+        cfg.write_text(header + "".join(check.format(n) for n in names))
+        with pytest.raises(ValueError, match="Configure at most"):
+            list_checks(cfg)
+
+    cfg.write_text(header + check.format("filters"))
+    n = MAX_STAGES + 1
+    (tmp_path / "data.csv").write_text("id,seq\n" + "".join(f"private,{i}\n" for i in range(n)))
+    steps = [f"t{i+1} AS (SELECT id, seq FROM t{i} WHERE seq > {i})" for i in range(n)]
+    (tmp_path / "report.sql").write_text(f"WITH {', '.join(steps)} SELECT id FROM t{n}")
+    example = run_checks(cfg)["checks"][0]["result"]["examples"][0]
+    assert len(example["changes"]) == MAX_STAGES and example["change_count"] == n
+    assert example["source_rows"] == n and example["output_rows"] == 0

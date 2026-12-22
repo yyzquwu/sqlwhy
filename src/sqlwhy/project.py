@@ -1,5 +1,6 @@
 """Run a versioned TOML suite on one read-only DuckDB snapshot."""
 import tomllib
+from functools import partial
 from pathlib import Path
 
 import duckdb
@@ -27,7 +28,7 @@ def _text(value, field):
     return value
 
 
-def _load_checks(items, root):
+def _load_checks(items, root, read_sql):
     if not isinstance(items, list) or not items:
         raise ValueError("Define at least one [[checks]] table.")
     checks, names = [], set()
@@ -48,7 +49,8 @@ def _load_checks(items, root):
                 n = row["expect_rows"]
                 if type(n) is not int or n < 0:
                     raise ValueError("expect_rows must be a nonnegative integer.")
-                sql = (root / _text(row["sql"], "sql")).read_text(encoding="utf-8-sig")
+                file = root / _text(row["sql"], "sql")
+                sql = file.read_text(encoding="utf-8-sig") if read_sql else file
                 args = dict(sql=sql, key=_text(row["key"], "key"), expected_rows=n)
             elif kind == "diff":
                 _fields(row, (*common, "before", "after"), ("after_key", "value"))
@@ -61,10 +63,7 @@ def _load_checks(items, root):
     return checks
 
 
-def check_project(path, *, limit=5) -> dict:
-    """Execute all checks. Return complete results or raise on configuration/execution errors."""
-    if type(limit) is not int or limit < 0:
-        raise ValueError("limit must be a nonnegative integer.")
+def _load_project(path, *, read_sql=True):
     path = Path(path)
     root = path.parent
     config = tomllib.loads(path.read_text(encoding="utf-8-sig"))
@@ -73,18 +72,22 @@ def check_project(path, *, limit=5) -> dict:
         raise ValueError("Expected project version = 1.")
     if ("database" in config) == ("tables" in config):
         raise ValueError("Choose one database file or one [tables] section.")
-    checks = _load_checks(config["checks"], root)
+    checks = _load_checks(config["checks"], root, read_sql)
     if "database" in config:
-        con = open_db(root / _text(config["database"], "database"))
+        connect = partial(open_db, root / _text(config["database"], "database"))
     else:
         tables = config["tables"]
         if not isinstance(tables, dict) or not tables:
             raise ValueError("[tables] must map table names to local CSV or Parquet files.")
         if any(not TABLE_NAME.fullmatch(k) for k in tables):
             raise ValueError("[tables] names must be simple SQL identifiers.")
-        con = open_tables([f"{k}={root / _text(v, k)}" for k, v in tables.items()])
+        connect = partial(open_tables, [f"{k}={root / _text(v, k)}" for k, v in tables.items()])
+    return checks, connect
+
+
+def _run_checks(checks, connect, limit):
     records = []
-    with con:
+    with connect() as con:
         con.execute("BEGIN TRANSACTION READ ONLY")
         for name, kind, args in checks:
             try:
@@ -100,3 +103,10 @@ def check_project(path, *, limit=5) -> dict:
             records.append(dict(name=name, type=kind, passed=fails == 0, result=result))
         con.commit()
     return dict(schema_version=1, failed_checks=sum(not r["passed"] for r in records), checks=records)
+
+
+def check_project(path, *, limit=5) -> dict:
+    """Execute all checks. Return complete results or raise on configuration/execution errors."""
+    if type(limit) is not int or limit < 0:
+        raise ValueError("limit must be a nonnegative integer.")
+    return _run_checks(*_load_project(path), limit)

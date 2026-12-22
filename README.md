@@ -37,6 +37,31 @@ sqlwhy demo flat-counts
 
 The package pins DuckDB to `>=1.5.6,<1.6`. If your application runs a different version, export CSV or Parquet and use an isolated environment or `uvx` for the comparison.
 
+## Check an agent's SQL change
+
+Give an agent a [suite of named checks](examples/audit/agent.toml). It can list expectations and run all or selected checks on one read-only snapshot. The host chooses the project. Calls cannot supply SQL, database paths or table paths.
+
+From this checkout, run the broken and repaired reports together.
+
+```sh
+python -m pip install .
+sqlwhy-agent --describe
+echo '{}' | sqlwhy-agent --project examples/audit/agent.toml --call list_checks
+echo '{"names":["before","after"],"limit":2}' | sqlwhy-agent --project examples/audit/agent.toml --call run_checks
+```
+
+`before` reports two violations. One example grows from one row to two at a join. The other loses its only row to a filter with an unknown SQL truth value. `after` passes. The agent can rerun just one check after an edit by passing its name in `names`.
+
+For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) client, install `python -m pip install ".[mcp]"` from this checkout. Set the executable and project paths in the client's stdio configuration.
+
+```json
+{"mcpServers":{"sqlwhy":{"command":"sqlwhy-agent","args":["--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
+```
+
+- Choose a trusted suite and inputs. Each call reads the configuration again. Discovery reads only TOML. Running a selection loads the configured data sources together and reads SQL only for selected audits. Use non-sensitive check names, which are returned alongside counts. Keys, values, SQL text and filenames stay out of results.
+- Use up to 32 checks with names up to 128 characters. Omit `names` for all checks. `limit` controls examples per check (0–5, default 3). Totals cover all keys. Each example includes up to eight stage changes. Stage 0 is the source. `change_count` includes changes beyond that cap.
+- `--call` accepts one UTF-8 JSON object up to 64 KiB. A completed run exits 0, including failed expectations. Inspect `failed_checks` and each `passed` flag. Invalid requests or execution errors exit 2. For a CI exit code on failed expectations use `sqlwhy check`. Python integrations can import `list_checks` and `run_checks` from `sqlwhy.agent`.
+
 ## Audit every key
 
 From this checkout, run the broken and repaired queries on the same inputs. The first audit exits `1`. The second exits `0`.
