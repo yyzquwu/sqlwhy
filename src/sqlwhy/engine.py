@@ -4,6 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, time
+from decimal import Context, Decimal, InvalidOperation
 
 import duckdb
 
@@ -147,6 +148,8 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
 def _json(value):
     if value is None or isinstance(value, (str, int, bool)):
         return value
+    if isinstance(value, Decimal) and value.is_finite() and -38 <= value.adjusted() <= 38:
+        return format(value, "f")
     if isinstance(value, float):
         return value if math.isfinite(value) else str(value)
     if isinstance(value, (date, time)):
@@ -217,6 +220,39 @@ def _where_stage(plan: Query, joined: int, stats: list) -> dict:
     }
 
 
+def _key_parameter(connection, key_type, value):
+    """Reject rounding onto another fixed-point or integer source key."""
+    if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
+        return value
+    target = value.object if isinstance(value, duckdb.Value) else value
+    if not isinstance(target, (str, int, float, Decimal)):
+        return value
+
+    error = f"Trace target cannot be represented exactly as {key_type}."
+    if key_type.id == "decimal" and isinstance(target, float):
+        # Shortest float spellings can round large integers such as 2**60.
+        target = value = (
+            Decimal.from_float(target) if float.is_integer(target) else Decimal(float.__repr__(target))
+        )
+    if isinstance(value, Decimal):
+        # Python Decimal can bind as DOUBLE. Bound the expansion by the
+        # magnitude, independent of trailing zeros and the decimal context.
+        if not value.is_finite() or (not value.is_zero() and not -38 <= value.adjusted() <= 38):
+            raise ValueError(error)
+        value = "0" if value.is_zero() else format(value, "f")
+
+    converted = connection.execute(f"SELECT CAST(? AS {key_type})", [value]).fetchone()[0]
+    if isinstance(target, str):
+        try:
+            target = Decimal(target, Context(traps=[InvalidOperation]))
+        except InvalidOperation:
+            # DuckDB already accepted a nondecimal spelling such as 0xff.
+            return value
+    if converted != target:
+        raise ValueError(error)
+    return value
+
+
 def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
     columns, types = _sample_columns(connection, plan, prefix)
     # Count-only callers still need bound types to classify guarded predicates.
@@ -259,7 +295,9 @@ def _trace_result(key, value, stages):
 
 
 def _trace(connection, plan, key, key_col, value, prepared):
-    return _trace_result(key, value, _trace_stages(connection, plan, key_col, value, prepared))
+    key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
+    parameter = _key_parameter(connection, key_type, value)
+    return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,10 +354,11 @@ def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
 
 
 def _trace_chain(connection, chain, key, value, prepared):
+    parameter = _key_parameter(connection, chain.key_type, value)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         try:
-            run = _trace_stages(connection, step.query, key_col, value, evidence, step.prefix_sql, chain.relations)
+            run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql, chain.relations)
         except duckdb.Error as err:
             raise type(err)(f"{_label(step.name)}: {err}") from err
         if stages:

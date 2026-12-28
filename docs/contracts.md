@@ -41,7 +41,7 @@ Consumers may rely on these fields in 1.x and should accept additional fields. H
 
 ## Python
 
-Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB and UUID. A diff requires matching column types on both sides. Decimal values are rendered as exact strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
+Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB and UUID. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
 
 The checkout provides two offline adoption examples beyond the trace parser's SQL subset. The QuickBooks example compares a full pre-fix compilation with a local INNER-to-LEFT repair on synthetic staging data and finds the restored debit and credit for payment 1. The Shopify example compares the compiled query with a local shipping rollup and finds a value change for `save5`. Run `python -m pytest -q tests/test_diff.py tests/test_diff_values.py` after installing the test extra.
 
