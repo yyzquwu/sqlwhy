@@ -1,5 +1,6 @@
 """Compare CTE lineage and counts with the original DuckDB report."""
 
+import traceback
 from collections import Counter
 
 import duckdb
@@ -197,3 +198,18 @@ def test_stage_conversion_error_labels_the_cte(con):
     for run in (lambda: trace_row(con, sql, "id", 2), lambda: audit_rows(con, sql, "id", 1)):
         with pytest.raises(duckdb.ConversionException, match="CTE 'ordered':"):
             run()
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_lookup_cast_error_does_not_expose_unrelated_values(con, wrapped):
+    con.execute("CREATE TABLE lookup AS FROM (VALUES ('1'), ('PRIVATE_BAD')) v(k)")
+    sql = "SELECT o.id FROM orders o LEFT JOIN lookup l ON o.id = l.k"
+    if wrapped:
+        sql = f"WITH joined AS ({sql}) SELECT id FROM joined"
+    with pytest.raises(duckdb.ConversionException) as failure:
+        trace_row(con, sql, "id", 1)
+    assert "PRIVATE_BAD" not in "".join(traceback.format_exception(failure.value))
+    assert failure.value.__cause__ is failure.value.__context__ is None
+    assert "JOIN" in str(failure.value)
+    if wrapped:
+        assert "CTE 'joined'" in str(failure.value)
