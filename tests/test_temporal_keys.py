@@ -185,6 +185,66 @@ def test_extended_year_uses_iso_text(con, kind):
         trace_row(con, "SELECT k FROM t", "k", target)
 
 
+@pytest.mark.parametrize("kind", ["DATE", "TIMESTAMP"])
+@pytest.mark.parametrize("chain", [False, True])
+@pytest.mark.parametrize("sort", ["k", "priority"])
+def test_ordered_temporal_replay(tmp_path, capsys, kind, chain, sort):
+    db = tmp_path / "events.duckdb"
+    with duckdb.connect(str(db)) as c:
+        c.execute(f"CREATE TABLE events(k {kind}, priority INTEGER)")
+        if kind == "TIMESTAMP":
+            c.execute("INSERT INTO events VALUES (make_timestamp(-9223372036854775808), 1), "
+                      "('2024-02-29 00:00:00.000001', 2)")
+            keys = ["-290308-12-21T19:59:05.224192", "2024-02-29T00:00:00.000001"]
+        else:
+            c.execute("INSERT INTO events VALUES ('-0001-01-01', 1), ('2024-02-29', 2)")
+            keys = ["-0001-01-01", "2024-02-29"]
+
+    report = f"SELECT k, priority FROM events ORDER BY {sort} DESC"
+    if chain:
+        report = f"WITH ordered AS ({report}) SELECT k FROM ordered"
+    sql = tmp_path / "report.sql"
+    sql.write_text(report)
+    args = [str(sql), "--db", str(db)]
+    assert main(["audit", *args, "--key", "k", "--expect-rows", "2", "--json"]) == 1
+    audit = json.loads(capsys.readouterr().out)
+    assert audit["report_rows"] == audit["violation_count"] == 2
+    assert [example["target"]["value"] for example in audit["examples"]] == keys
+    for example in audit["examples"]:
+        assert main([*args, "--trace", f"k={example['target']['value']}", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out) == example
+
+    project = tmp_path / "suite.toml"
+    project.write_text('''version = 1
+database = "events.duckdb"
+[[checks]]
+name = "events"
+type = "audit"
+sql = "report.sql"
+key = "k"
+expect_rows = 2
+''')
+    agent = run_checks(project)
+    result = agent["checks"][0]["result"]
+    assert result["violation_count"] == len(result["examples"]) == 2
+    assert all(key not in json.dumps(agent) for key in keys)
+
+
+@pytest.mark.parametrize("kind", ["DATE", "TIMESTAMP"])
+@pytest.mark.parametrize("chain", [False, True])
+def test_ordered_inexact_target_preserves_transaction(con, kind, chain):
+    sql = "SELECT k, s::INT n FROM t ORDER BY n"
+    if chain:
+        sql = f"WITH ordered AS ({sql}) SELECT k FROM ordered"
+    con.execute(f"CREATE TABLE t(k {kind}, s VARCHAR)")
+    con.execute("BEGIN")
+    con.execute("INSERT INTO t VALUES ('2024-02-29', 'bad')")
+    with pytest.raises(ValueError, match="exactly"):
+        trace_row(con, sql, "k", "2024-02-29T00:00:00.0000001")
+    con.execute("COMMIT")
+    assert con.execute("SELECT s FROM t").fetchall() == [("bad",)]
+
+
 def test_cli_and_agent(tmp_path, capsys):
     db = tmp_path / "test.duckdb"
     with duckdb.connect(str(db)) as c:

@@ -8,7 +8,7 @@ from decimal import Context, Decimal, InvalidOperation
 
 import duckdb
 
-from .chain import ChainStep, _label, parse_chain
+from .chain import ChainStep, _label, parse_chain, trace_sql
 from .query import _FOLD, Query, UnsupportedSQLShape, _projected_keys, _with_context, needs_native_guard, parse_query
 
 _ID = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
@@ -250,6 +250,10 @@ class _FirstDay:
     micros: int
 
 
+def _bind_value(parameter):
+    return parameter.micros if isinstance(parameter, _FirstDay) else parameter
+
+
 def _temporal_parameter(connection, key_type, value):
     """Check for lost fields before DuckDB parses a DATE or microsecond TIMESTAMP."""
     text = value.isoformat() if isinstance(value, date) else value
@@ -334,9 +338,7 @@ def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relatio
                             native_only=native_only, null_key=value is None,
                             text_inputs=text_inputs, prefix=prefix, relations=relations,
                             parameter=parameter)
-    if isinstance(value, _FirstDay):
-        value = value.micros
-    stats = connection.execute(statement, [value] * args).fetchone()
+    stats = connection.execute(statement, [_bind_value(value)] * args).fetchone()
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -365,9 +367,13 @@ def _trace_result(key, value, stages):
     }
 
 
-def _trace(connection, plan, key, key_col, value, prepared):
+def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False):
     key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
     parameter = _key_parameter(connection, key_type, value)
+    if standalone and plan.order_start is not None:
+        connection.execute(f"DESCRIBE {plan.statement_sql}")
+        connection.execute("SELECT ?", [_bind_value(parameter)])
+        _evaluate_ordered_report(connection, plan.statement_sql)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
 
@@ -378,10 +384,17 @@ class _BoundChain:
     index: int
     width: int
     relations: tuple[str, ...]
+    ordered_sql: str | None
 
 
 def _bind_chain(connection, steps, key):
     """Track an unambiguous direct key through DuckDB's bound output names."""
+    statement = None
+    if any(step.query.order_start is not None for step in steps):
+        statement = steps[-1].statement_sql
+        # A sort in any earlier CTE can force unrelated rows to be evaluated
+        # when a later stage runs in isolation. Audit examples use this plan too.
+        steps = parse_chain(trace_sql(steps), connection=connection)
     bound = []
     for step in steps:
         plan, prefix = step.query, step.prefix_sql
@@ -414,9 +427,11 @@ def _bind_chain(connection, steps, key):
             raise type(err)(f"{_label(step.name)}: {err}") from err
         bound.append((step, key_col))
 
+    if statement is not None:
+        connection.execute(f"DESCRIBE {statement}")
     relations = tuple(name for step in steps for name in (step.name, step.query.base_name, step.query.right_name)
                       if name is not None)
-    return _BoundChain(tuple(bound), key_type, indices[0], len(report), relations)
+    return _BoundChain(tuple(bound), key_type, indices[0], len(report), relations, statement)
 
 
 def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
@@ -424,8 +439,15 @@ def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
             for step, key_col in chain.steps]
 
 
-def _trace_chain(connection, chain, key, value, prepared):
+def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     parameter = _key_parameter(connection, chain.key_type, value)
+    if standalone and chain.ordered_sql is not None:
+        # Match the first stage's parameter error before reading any report rows.
+        try:
+            connection.execute("SELECT ?", [_bind_value(parameter)])
+        except duckdb.Error as err:
+            raise type(err)(f"{_label(chain.steps[0][0].name)}: {err}") from err
+        _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         try:
@@ -440,6 +462,19 @@ def _trace_chain(connection, chain, key, value, prepared):
     return _trace_result(key, value, stages)
 
 
+def _evaluate_ordered_report(connection, statement):
+    # An alias, position or ALL can force a fallible projection on another key.
+    # Evaluate the original report before tracing just the requested key.
+    try:
+        connection.execute(f"SELECT system.main.count(COLUMNS(*)) FROM ({statement}\n) AS report").fetchone()
+        return
+    except duckdb.Error as err:
+        error_type = type(err)
+    # Raise outside the handler so even __context__ cannot reveal another row.
+    raise error_type("The whole ordered report must run before one key can be traced. "
+                     "It failed. Run the report or sqlwhy audit to see the cause.")
+
+
 def trace_row(connection, sql: str, key: str, value) -> dict:
     """Return source, join, and filter evidence for all rows with the source key.
 
@@ -448,8 +483,9 @@ def trace_row(connection, sql: str, key: str, value) -> dict:
     steps = parse_chain(sql, connection=connection)
     if steps is not None:
         chain = _bind_chain(connection, steps, key)
-        return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain))
+        return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain),
+                            standalone=True)
     plan = parse_query(sql, connection=connection)
     key_col = _key_column(plan, key)
-    connection.execute(f"EXPLAIN {plan.sql}")
-    return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan, key_col))
+    connection.execute(f"EXPLAIN {plan.trace_sql}")
+    return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan, key_col), standalone=True)

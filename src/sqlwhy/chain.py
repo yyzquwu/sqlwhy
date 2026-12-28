@@ -14,6 +14,7 @@ class ChainStep:
     query: Query
     _sql: str
     _prefix_end: int
+    _start: int
 
     @property
     def prefix_sql(self) -> str:
@@ -34,7 +35,19 @@ def _step(sql, start, end, prefix_end, name, connection):
         query = parse_query(sql[start:end], connection=connection, prefix=prefix)
     except ValueError as err:
         raise _with_context(err, f"{_label(name)}: {err}") from err
-    return ChainStep(name, query, sql, prefix_end)
+    return ChainStep(name, query, sql, prefix_end, start)
+
+
+def trace_sql(steps):
+    """Splice only validated SELECT bodies, preserving all CTE delimiters."""
+    sql = steps[-1]._sql
+    parts = []
+    cursor = 0
+    for step in steps:
+        parts.append(sql[cursor:step._start])
+        parts.append(step.query.trace_sql)
+        cursor = step._start + len(step.query.sql)
+    return "".join(parts)
 
 
 def _body_end(tokens, start, name):

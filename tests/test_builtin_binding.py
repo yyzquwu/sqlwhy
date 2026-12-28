@@ -32,6 +32,7 @@ def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
             report = """SELECT a.k FROM __sqlwhy_diff a LEFT JOIN b ON a.k = b.k
                         WHERE a.v = 'x' AND a.ts IS NOT NULL"""
             chain = f"WITH __sqlwhy_rows AS ({report}) SELECT k FROM __sqlwhy_rows"
+            ordered = f"WITH kept AS ({report} ORDER BY a.v) SELECT k FROM kept ORDER BY k"
             typed = []
             for kind in ("INTEGER", "DECIMAL(8,2)", "DOUBLE"):
                 con.execute(f"CREATE OR REPLACE VIEW nums AS SELECT i::{kind} k FROM (VALUES (1), (2), (NULL)) t(i)")
@@ -66,6 +67,8 @@ def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
                 trace_row(con, "SELECT k FROM a WHERE v IN ('x', 'y') AND t > '2020-01-01'", "k", "A"),
                 audit_rows(con, report, "k", 1),
                 audit_rows(con, chain, "k", 1),
+                trace_row(con, ordered, "k", "A"),
+                audit_rows(con, ordered, "k", 1),
             )
 
     calls = []
