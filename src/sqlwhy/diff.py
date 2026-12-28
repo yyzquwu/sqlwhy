@@ -28,7 +28,7 @@ def _column(columns, name, role):
 def _display(col, kind):
     if kind.id in ("date", "timestamp"):
         return _temporal_sql(col, kind.id)
-    return f"decode({col})" if kind.id == "varchar" else col
+    return f"system.main.decode({col})" if kind.id == "varchar" else col
 
 
 def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, value=None, limit=5) -> dict:
@@ -68,7 +68,8 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     values_only = "false"
     if value is not None:
         v = _display("v", lvt)
-        witness = f"first(struct_pack(value := {v}, before_rows := b, after_rows := a) ORDER BY v ASC NULLS FIRST)"
+        witness = (f"system.main.first(system.main.struct_pack(value := {v}, before_rows := b, after_rows := a) "
+                   "ORDER BY v ASC NULLS FIRST)")
         grouped = f"""SELECT k, sum(b) AS b, sum(a) AS a, bool_or(b <> a) AS different,
                         {witness} FILTER (WHERE b > a) AS lost,
                         {witness} FILTER (WHERE a > b) AS gained
@@ -81,16 +82,17 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
                count(*) FILTER (WHERE b = 0), count(*) FILTER (WHERE a = 0),
                count(*) FILTER (WHERE b > 0 AND a > b), count(*) FILTER (WHERE a > 0 AND a < b),
                count(*) FILTER (WHERE {values_only}),
-               ARRAY(SELECT struct_pack(key := {display}, before_rows := b, after_rows := a{extra})
-                     FROM (SELECT * FROM {counts} WHERE {changed} ORDER BY k ASC NULLS FIRST LIMIT ?)
-                     ORDER BY k ASC NULLS FIRST)
+               (SELECT system.main.list(
+                    system.main.struct_pack(key := {display}, before_rows := b, after_rows := a{extra})
+                    ORDER BY k ASC NULLS FIRST)
+                FROM (SELECT * FROM {counts} WHERE {changed} ORDER BY k ASC NULLS FIRST LIMIT ?))
         FROM {counts}
     """, [min(limit, _BIGINT_MAX)]).fetchone()
     b, a, added, removed, increased, decreased, modified, examples = result
     report = {
         "before_rows": b, "after_rows": a, "added_keys": added, "removed_keys": removed,
         "increased_keys": increased, "decreased_keys": decreased,
-        "changed_keys": added + removed + increased + decreased + modified, "examples": _json(examples),
+        "changed_keys": added + removed + increased + decreased + modified, "examples": _json(examples or []),
     }
     if value is not None:
         report.update(value_column=value, modified_keys=modified)

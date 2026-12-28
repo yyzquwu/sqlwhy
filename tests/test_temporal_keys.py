@@ -46,25 +46,37 @@ def test_native_order_and_exact_replay(con, kind, values):
 
 
 @pytest.mark.parametrize("kind,bad", [
-    ("DATE", ["2024-02-29T00:00:00", "2024-02-29 12:00:00", datetime(2024, 2, 29),
-              "2023-02-29", "5881580-07-11", "-5877641-06-24"]),
-    ("TIMESTAMP", ["2024-02-29T12:34:56.1234561", "2024-02-29T00:00:00Z",
-                   "2024-02-29 00:00:00+01", "2024-02-29T24:00:00", "2024-02-29T23:59:60",
-                   "294247-01-10T04:00:54.775807", "-290308-12-21T19:59:05.224193"]),
+    ("DATE", ["2024-02-29 12:00:00", datetime(2024, 2, 29, 0, 0, 1),
+              "2024-02-29T00:00:00.0000001", "2024/2/29 0:0:0 UTC", "2024-02-29+00",
+              "2024-02-29T00:00:00Z", datetime(2024, 2, 29, tzinfo=timezone.utc)]),
+    ("TIMESTAMP", ["2024-02-29T12:34:56.1234561"]),
+    ("TIMETZ", ["12:34:00+0530:15"]),
+    ("TIMESTAMPTZ", ["2024-02-29 12:34:00+0530:15"]),
 ])
-def test_lossy_or_invalid_target(con, kind, bad):
+def test_lossy_target(con, kind, bad):
     con.execute(f"CREATE TABLE t(k {kind})")
-    for target in [*bad, datetime(2024, 2, 29, tzinfo=timezone.utc)]:
-        with pytest.raises(ValueError, match="cannot be represented exactly"):
+    key_type = con.sql("SELECT k FROM t").types[0]
+    for target in bad:
+        with pytest.raises(ValueError, match=f"^Trace target cannot be represented exactly as {key_type}[.]$"):
             trace_row(con, "SELECT k FROM t", "k", target)
 
 
-def test_exact_timestamp_forms(con):
-    con.execute("CREATE TABLE t AS SELECT timestamp '2024-02-29' AS k")
-    for target in [date(2024, 2, 29), "2024-02-29 00:00:00.0000000"]:
-        trace = trace_row(con, "SELECT k FROM t", "k", target)
-        assert trace["output_rows"] == 1
-        assert trace["target"]["value"] == "2024-02-29T00:00:00"
+@pytest.mark.parametrize("kind,targets", [
+    ("DATE", ["2024-2-29", "2024/02/29", "0001-01-01 (BC)", "2024-02-29T00:00:00",
+              " 2024-02-29 ", datetime(2024, 2, 29), "epoch"]),
+    ("TIMESTAMP", ["2024-02-29 24:00", "epoch", "2024-02-29 12:00:00 UTC",
+                   "2024-02-29 00:00:00.0000000", date(2024, 2, 29)]),
+    ("TIME", ["12:34:5", " 12:34:56 "]),
+    ("TIMETZ", ["12:34:00", time(12, 34), "12:34:00+05:30:15"]),
+    ("TIMESTAMPTZ", ["2024-02-29 12:00:00 Europe/Berlin", "2024-02-29 12:00:00 UTC",
+                     "2024-02-29 12:00:00", datetime(2024, 2, 29, 12)]),
+])
+def test_trace_inherits_duckdb_casts(con, kind, targets):
+    for zone in ("UTC", "America/New_York", "Asia/Kathmandu"):
+        con.execute(f"SET TimeZone='{zone}'")
+        for target in targets:
+            con.execute(f"CREATE OR REPLACE TABLE t AS SELECT CAST(? AS {kind}) AS k", [target])
+            assert trace_row(con, "SELECT k FROM t", "k", target)["output_rows"] == 1
 
 
 @pytest.mark.parametrize("kind", ["TIMESTAMPTZ", "TIMETZ", "TIMESTAMP_NS", "TIMESTAMP_MS", "TIMESTAMP_S"])
@@ -96,18 +108,16 @@ def test_exact_temporal_lookup(con, kind, exact, lossy):
         assert trace_row(con, sql, "k", exact)["output_rows"] == 1
         with pytest.raises(ValueError, match="exactly"):
             trace_row(con, sql, "k", lossy)
-        if kind in ("TIMETZ", "TIMESTAMPTZ"):
-            naive = time(12, 34, 56) if kind == "TIMETZ" else datetime(2024, 3, 10, 2, 30)
-            for target in (naive, naive.isoformat()):
-                with pytest.raises(ValueError, match="exactly"):
-                    trace_row(con, sql, "k", target)
 
 
 def test_ns_lower_edge(con):
     con.execute("CREATE TABLE t AS SELECT make_timestamp_ns(-9223372036854775806) k")
-    sql = "SELECT k FROM t"
-    assert trace_row(con, sql, "k", "1677-09-21T00:12:43.145224194")["output_rows"] == 1
-    assert trace_row(con, sql, "k", "1677-09-21T00:12:43.145224195")["output_rows"] == 0
+    # The current DuckDB parser rejects the first partial day.
+    target = "1677-09-21T00:12:43.145224194"
+    with pytest.raises(duckdb.ConversionException):
+        con.execute("SELECT ?::TIMESTAMP_NS", [target])
+    with pytest.raises(duckdb.ConversionException):
+        trace_row(con, "SELECT k FROM t", "k", target)
 
 
 def test_diff_ascending_examples_and_witnesses(con):
@@ -143,9 +153,10 @@ def test_calendar_subclasses(con):
     sql = "SELECT d, k FROM t"
     assert trace_row(con, sql, "d", Day(2024, 2, 29))["output_rows"] == 1
     assert trace_row(con, sql, "k", Stamp(2024, 2, 29, 12, 34, 56, 1))["output_rows"] == 1
-    for target in [Nanos(2024, 2, 29, 12, 34, 56, 1), Stamp(2024, 2, 29, tzinfo=timezone.utc)]:
-        with pytest.raises(ValueError, match="exactly"):
-            trace_row(con, sql, "k", target)
+    with pytest.raises(ValueError, match="exactly"):
+        trace_row(con, sql, "k", Nanos(2024, 2, 29, 12, 34, 56, 1))
+    con.execute("CREATE TABLE ns AS SELECT timestamp_ns '2024-02-29 12:34:56.000001001' k")
+    assert trace_row(con, "SELECT k FROM ns", "k", Nanos(2024, 2, 29, 12, 34, 56, 1))["output_rows"] == 1
 
 
 def test_cli_and_agent(tmp_path, capsys):

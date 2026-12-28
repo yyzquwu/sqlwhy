@@ -20,7 +20,7 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
     counts = _cte_name("counts", plan, relations)
     totals = _cte_name("totals", plan, relations)
     columns = ", ".join(f"c{i}" for i in range(width))
-    sample = "decode(min(encode(k)) FILTER (WHERE is_source))" if kind == "varchar" else "k"
+    sample = "system.main.decode(system.main.min(system.main.encode(k)) FILTER (WHERE is_source))" if kind == "varchar" else "k"
     display = _temporal_sql("sample_value", kind) if kind in ("date", "timestamp") else "sample_value"
     # The column counts force DuckDB to evaluate the original projection, including fallible casts.
     return f"""
@@ -41,9 +41,10 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
             SELECT count(*) AS report_rows, count(COLUMNS(*)) FROM {report}
         )
         SELECT source_rows, source_keys, violation_count, matched_report_rows,
-               ARRAY(SELECT struct_pack(value := {display}, source_rows := source_rows, output_rows := output_rows)
-                     FROM (SELECT * FROM {counts} WHERE output_rows <> ? ORDER BY k ASC NULLS FIRST LIMIT ?)
-                     ORDER BY k ASC NULLS FIRST),
+               (SELECT system.main.list(
+                    system.main.struct_pack(value := {display}, source_rows := source_rows, output_rows := output_rows)
+                    ORDER BY k ASC NULLS FIRST)
+                FROM (SELECT * FROM {counts} WHERE output_rows <> ? ORDER BY k ASC NULLS FIRST LIMIT ?)),
                {totals}.*
         FROM (
             SELECT coalesce(sum(source_rows), 0) AS source_rows, count(*) AS source_keys,

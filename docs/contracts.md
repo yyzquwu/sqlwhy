@@ -62,9 +62,9 @@ When an audit query falls outside the supported scope, `run_checks` raises `Chec
 
 Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB and UUID. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
 
-The unreleased checkout also supports DATE and plain TIMESTAMP keys and diff values. Use `YYYY-MM-DD` or a Python `date` for DATE. A time component is an error, even at midnight. For TIMESTAMP, use `YYYY-MM-DDTHH:MM:SS[.ffffff]` (a space also works), a naive Python `datetime`, or a date for midnight. Unzoned keys reject UTC offsets and timezone-aware objects.
+The unreleased checkout also supports DATE and plain TIMESTAMP keys and diff values. Trace uses DuckDB’s casts for strings and Python temporal objects, including subclasses. DATE accepts midnight, but rejects a nonzero time, offset or zone. For example, `2024-2-29 00:00` selects the leap day and `2024-2-29 12:00` raises `ValueError`.
 
-Trace also accepts TIMESTAMP_S, TIMESTAMP_MS, TIMESTAMP_NS, TIME, TIME_NS, TIMESTAMP WITH TIME ZONE and TIME WITH TIME ZONE. Use a clock such as `12:34:56.123456` or a Python `time` for time keys. For finite zoned targets, include a numeric UTC offset or `Z`, or use an aware Python object. For example, `2024-03-10T02:30:00-05:00` specifies an instant even across a daylight saving transition. Named zones and session defaults cannot supply the offset. TIME WITH TIME ZONE retains the offset as part of the key.
+Trace also accepts TIMESTAMP_S, TIMESTAMP_MS, TIMESTAMP_NS, TIME, TIME_NS, TIMESTAMP WITH TIME ZONE and TIME WITH TIME ZONE. DuckDB can use the session time zone for zoned targets without an offset, so specify an explicit offset for reproducible lookups. Use `+05:30:15` for offsets with seconds because DuckDB can discard the seconds in `+0530:15`.
 
 Fractional digits beyond the key precision must all be zero. The limits are zero digits for TIMESTAMP_S, three for TIMESTAMP_MS, nine for the NS types and six for the other clocks and timestamps. INTERVAL trace targets still use DuckDB conversion rules.
 
