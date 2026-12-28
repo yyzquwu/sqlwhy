@@ -61,6 +61,21 @@ def test_lossy_target(con, kind, bad):
             trace_row(con, "SELECT k FROM t", "k", target)
 
 
+@pytest.mark.parametrize("kind", ["DATE", "TIMESTAMP"])
+@pytest.mark.parametrize("chain", [False, True])
+def test_ordered_temporal_target_errors(con, kind, chain):
+    con.execute(f"CREATE TABLE t AS SELECT '2024-02-29'::{kind} k")
+    sql = "SELECT k FROM t ORDER BY k"
+    if chain:
+        sql = f"WITH events AS ({sql}) SELECT k FROM events"
+    with pytest.raises(ValueError, match=f"^Trace target cannot be represented exactly as {kind}[.]$"):
+        trace_row(con, sql, "k", "2024-02-29T00:00:00.0000001")
+    with pytest.raises(duckdb.ConversionException, match="Check that the target fits the key type") as exc:
+        trace_row(con, sql, "k", "2024-02-30")
+    assert "2024-02-30" not in str(exc.value)
+    assert exc.value.__context__ is None
+
+
 @pytest.mark.parametrize("kind,targets", [
     ("DATE", ["2024-2-29", "2024/02/29", "0001-01-01 (BC)", "2024-02-29T00:00:00",
               " 2024-02-29 ", datetime(2024, 2, 29), "epoch"]),

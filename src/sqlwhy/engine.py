@@ -55,7 +55,7 @@ def _cte_name(label: str, plan: Query, relations=()) -> str:
 def _columns(connection, relation, prefix=""):
     if relation is None:
         return ()
-    return tuple(col[0] for col in connection.execute(f"{prefix}SELECT * FROM {relation} LIMIT 0").description)
+    return tuple(col[0] for col in connection.execute(f"DESCRIBE {prefix}SELECT * FROM {relation}").fetchall())
 
 
 def _temporal_sql(col, kind):
@@ -80,7 +80,8 @@ def _sample_columns(connection, plan, prefix):
     if not plan.where_columns:
         return [], {}
     names = ", ".join(plan.where_columns)
-    info = connection.execute(f"{prefix}SELECT {names} FROM {plan.base_sql} {plan.join_sql or ''} LIMIT 0").description
+    # Bind lazily for DuckDB type objects. Even LIMIT 0 can execute a CTE.
+    info = connection.sql(f"{prefix}SELECT {names} FROM {plan.base_sql} {plan.join_sql or ''}").description
     types = {col: row[1] for col, row in zip(plan.where_columns, info, strict=True)}
     bound_types = {col: str(kind) for col, kind in types.items()}
     # DuckDB's Python client discards UNION tags even when the tag determines
@@ -335,14 +336,35 @@ def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
     return columns, needs_native_guard(plan.where_expr, types), text_inputs, sample_inputs
 
 
-def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=()):
+def _trace_query(connection, statement, params, plan, label="", *, bind_only=False):
+    try:
+        result = connection.execute(statement, params)
+        return None if bind_only else result.fetchone()
+    except duckdb.Error as err:
+        error_type = type(err)
+        reason = "Execution error"
+        if isinstance(err, duckdb.ConversionException):
+            reason = "Conversion error"
+        elif isinstance(err, duckdb.InterruptException):
+            reason = "Interruption"
+        elif isinstance(err, duckdb.OutOfMemoryException):
+            reason = "Out of memory"
+    # Raise outside the handler so __context__ cannot expose another row.
+    stages = [name for name, clause in (("JOIN", plan.join_sql), ("WHERE", plan.where_sql)) if clause]
+    stage = " and ".join(stages) or "source"
+    raise error_type(f"{reason} in {label}{stage} trace, which may have read other rows. "
+                     "Check that the target fits the key type or run the step separately. "
+                     "If the report runs, use sqlwhy audit --limit 0 for totals.")
+
+
+def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label=""):
     columns, native_only, text_inputs, sample_inputs = prepared
     parameter = "system.main.make_timestamp(?)" if isinstance(value, _FirstDay) else "?"
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
                             text_inputs=text_inputs, prefix=prefix, relations=relations,
                             parameter=parameter)
-    stats = connection.execute(statement, [_bind_value(value)] * args).fetchone()
+    stats = _trace_query(connection, statement, [_bind_value(value)] * args, plan, label)
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -372,11 +394,11 @@ def _trace_result(key, value, stages):
 
 
 def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False):
-    key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
+    key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][1]
     parameter = _key_parameter(connection, key_type, value)
     if standalone and plan.order_start is not None:
         connection.execute(f"DESCRIBE {plan.statement_sql}")
-        connection.execute("SELECT ?", [_bind_value(parameter)])
+        _trace_query(connection, "SELECT ?", [_bind_value(parameter)], plan, bind_only=True)
         _evaluate_ordered_report(connection, plan.statement_sql)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
@@ -412,9 +434,7 @@ def _bind_chain(connection, steps, key):
                 key_col = f"{_quote(plan.base_alias)}.{_quote(key_names[0])}"
             else:
                 key_col = _key_column(plan, key, source_names)
-                key_name, key_type = connection.execute(
-                    f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0"
-                ).description[0][:2]
+                key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
                 key_names = (key_name,)
             report = connection.execute(f"DESCRIBE {step.statement_sql}").fetchall()
             indices = _projected_keys(plan, key_names, source_names, _columns(connection, plan.right_sql, prefix),
@@ -447,17 +467,14 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     parameter = _key_parameter(connection, chain.key_type, value)
     if standalone and chain.ordered_sql is not None:
         # Match the first stage's parameter error before reading any report rows.
-        try:
-            connection.execute("SELECT ?", [_bind_value(parameter)])
-        except duckdb.Error as err:
-            raise type(err)(f"{_label(chain.steps[0][0].name)}: {err}") from err
+        first, _ = chain.steps[0]
+        _trace_query(connection, "SELECT ?", [_bind_value(parameter)], first.query,
+                     f"{_label(first.name)}: ", bind_only=True)
         _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
-        try:
-            run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql, chain.relations)
-        except duckdb.Error as err:
-            raise type(err)(f"{_label(step.name)}: {err}") from err
+        run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql,
+                            chain.relations, f"{_label(step.name)}: ")
         if stages:
             if run[0]["after"] != stages[-1]["after"]:
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")

@@ -78,7 +78,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
     else:
         plan = parse_query(sql, connection=connection)
         key_col = _key_column(plan, key)
-        key_name, key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][:2]
+        key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
         source_names = _columns(connection, plan.base_sql)
         if key_name.translate(_FOLD) not in {name.translate(_FOLD) for name in source_names}:
             raise ValueError("Audit requires a key column exposed by the source table.")
