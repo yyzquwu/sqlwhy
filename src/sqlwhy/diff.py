@@ -68,7 +68,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     values_only = "false"
     if value is not None:
         v = _display("v", lvt)
-        witness = f"first(struct_pack(value := {v}, before_rows := b, after_rows := a) ORDER BY v NULLS FIRST)"
+        witness = f"first(struct_pack(value := {v}, before_rows := b, after_rows := a) ORDER BY v ASC NULLS FIRST)"
         grouped = f"""SELECT k, sum(b) AS b, sum(a) AS a, bool_or(b <> a) AS different,
                         {witness} FILTER (WHERE b > a) AS lost,
                         {witness} FILTER (WHERE a > b) AS gained
@@ -82,7 +82,8 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
                count(*) FILTER (WHERE b > 0 AND a > b), count(*) FILTER (WHERE a > 0 AND a < b),
                count(*) FILTER (WHERE {values_only}),
                ARRAY(SELECT struct_pack(key := {display}, before_rows := b, after_rows := a{extra})
-                     FROM {counts} WHERE {changed} ORDER BY k NULLS FIRST LIMIT ?)
+                     FROM (SELECT * FROM {counts} WHERE {changed} ORDER BY k ASC NULLS FIRST LIMIT ?)
+                     ORDER BY k ASC NULLS FIRST)
         FROM {counts}
     """, [min(limit, _BIGINT_MAX)]).fetchone()
     b, a, added, removed, increased, decreased, modified, examples = result
