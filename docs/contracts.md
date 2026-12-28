@@ -2,6 +2,13 @@
 
 The CLI runs locally. Use deterministic input tables or views built from the same data snapshot. A row-count or value difference describes the data; the expected grain and the business decision belong to the author of the check.
 
+## Upgrading from 2.0
+
+- Rerun checks if database macros shadow built-ins such as `count` or `encode`. Generated SQL now uses DuckDB’s built-ins. Diff examples and value witnesses use ascending order even with `default_order = 'DESC'`.
+- Trace stage errors identify the stage and omit row values. Audit and suite errors from executing the full report can still include data.
+- Reports can use [ORDER BY](#report-ordering). An ordered trace runs the whole report first, so a conversion on another row can make it fail.
+- Audit and diff accept DATE and plain TIMESTAMP. Use exact [trace targets](#python). For example, supply `2024-02-29` for a DATE instead of `2024-02-29 12:00`.
+
 ## Upgrading from 1.x
 
 - Integer and DECIMAL trace targets must be exact. For example, `--trace id=1.1` on an INTEGER key now exits 2 instead of selecting 1.
@@ -58,7 +65,7 @@ Reason codes apply to unsupported shapes the parser can read. For example, DuckD
 - Other specific limits use `distinct`, `group_by`, `set_operation`, `multiple_joins`, `join_type`, `join_condition`, `key_projection`, `cte` or `source`.
 - `other` covers unsupported shapes without a specific code.
 
-## Report ordering (unreleased since 2.0.0)
+## Report ordering
 
 Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. Unary plus, including `+1` and `+id`, is an unsupported expression. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
 
@@ -68,9 +75,9 @@ For nested sort expressions the first unsupported node in breadth-first traversa
 
 ## Python
 
-Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB and UUID. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
+Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB, UUID, DATE and plain microsecond TIMESTAMP. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
 
-The unreleased checkout adds DATE and plain microsecond TIMESTAMP to the supported audit keys, diff keys and diff values. For these two key types, trace requires exact targets for strings and Python `date` and `datetime` objects, including subclasses such as pandas `Timestamp`. DuckDB interprets the input. DATE accepts midnight and rejects a nonzero time, offset or zone. For example, `2024-2-29 00:00` selects the leap day and `2024-2-29 12:00` raises `ValueError`. TIMESTAMP requires all fractional digits after the sixth to be zero. Use ASCII digits and a single decimal point per fraction. DuckDB’s time zone rules still apply to TIMESTAMP inputs. For years outside 1–9999, trace rejects timezone-aware objects, so pass ISO text with an offset for TIMESTAMP keys.
+For DATE and plain microsecond TIMESTAMP keys, trace requires exact targets for strings and Python `date` and `datetime` objects, including subclasses such as pandas `Timestamp`. DuckDB interprets the input. DATE accepts midnight and rejects a nonzero time, offset or zone. For example, `2024-2-29 00:00` selects the leap day and `2024-2-29 12:00` raises `ValueError`. TIMESTAMP requires all fractional digits after the sixth to be zero. Use ASCII digits and a single decimal point per fraction. DuckDB’s time zone rules still apply to TIMESTAMP inputs. For years outside 1–9999, trace rejects timezone-aware objects, so pass ISO text with an offset for TIMESTAMP keys.
 
 Exactness checks raise `ValueError` before trace stages run. If DuckDB cannot convert a target such as `2024-02-30` during a trace stage, the error identifies the stage and suggests checking the target against the key type. Both messages omit the target value.
 
@@ -78,7 +85,7 @@ Other input objects, including NumPy `datetime64` and `duckdb.Value` wrappers, u
 
 Generated SQL binds built-in functions to `system.main`. Audit and diff examples, value witnesses and filter samples use ascending native order with NULLs first, independent of DuckDB’s default sort direction. Filter samples are formatted after selection. DATE and plain TIMESTAMP samples and example keys use ISO text with astronomical years (`0000` for 1 BC, `-0001` for 2 BC) and expanded years beyond 9999. Use `infinity` and `-infinity` explicitly. Python minima and maxima are finite. Replay the example with `--trace k=2024-02-29T12:00:00.000001` or use `k=NULL` for a null key.
 
-The checkout provides two offline adoption examples beyond the trace parser's SQL subset. The QuickBooks example compares a full pre-fix compilation with a local INNER-to-LEFT repair on synthetic staging data and finds the restored debit and credit for payment 1. The Shopify example compares the compiled query with a local shipping rollup and finds a value change for `save5`. Run `python -m pytest -q tests/test_diff.py tests/test_diff_values.py` after installing the test extra.
+The source distribution provides two offline adoption examples beyond the trace parser's SQL subset. The QuickBooks example compares a full pre-fix compilation with a local INNER-to-LEFT repair on synthetic staging data and finds the restored debit and credit for payment 1. The Shopify example compares the compiled query with a local shipping rollup and finds a value change for `save5`. Run `python -m pytest -q tests/test_diff.py tests/test_diff_values.py` after installing the test extra.
 
 The public imports are `trace_row(connection, sql, key, value)`, `audit_rows(connection, sql, key, expected_rows, limit=5)`, `diff_rows(connection, before, after, key, *, after_key=None, value=None, limit=5)` and `check_project(path, *, limit=5)`. They return dictionaries. Callers of the first three own their DuckDB connection and transaction. When data can change concurrently, start a read-only transaction before obtaining counts and examples. The CLI and `check_project` handle the transaction for you.
 
