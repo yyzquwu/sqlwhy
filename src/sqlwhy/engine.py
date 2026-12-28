@@ -297,9 +297,12 @@ def _trace_result(key, value, stages):
     }
 
 
-def _trace(connection, plan, key, key_col, value, prepared):
+def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False):
     key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
     parameter = _key_parameter(connection, key_type, value)
+    if standalone and plan.order_start is not None:
+        connection.execute(f"DESCRIBE {plan.statement_sql}")
+        _evaluate_ordered_report(connection, plan.statement_sql)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
 
@@ -310,15 +313,14 @@ class _BoundChain:
     index: int
     width: int
     relations: tuple[str, ...]
+    ordered_sql: str | None
 
 
-def _bind_chain(connection, steps, key, *, trace=False):
+def _bind_chain(connection, steps, key):
     """Track an unambiguous direct key through DuckDB's bound output names."""
+    statement = None
     if any(step.query.order_start is not None for step in steps):
         statement = steps[-1].statement_sql
-        connection.execute(f"DESCRIBE {statement}")
-        if trace:
-            _evaluate_ordered_report(connection, statement)
         # A sort in any earlier CTE can force unrelated rows to be evaluated
         # when a later stage runs in isolation. Audit examples use this plan too.
         steps = parse_chain(trace_sql(steps), connection=connection)
@@ -354,9 +356,11 @@ def _bind_chain(connection, steps, key, *, trace=False):
             raise type(err)(f"{_label(step.name)}: {err}") from err
         bound.append((step, key_col))
 
+    if statement is not None:
+        connection.execute(f"DESCRIBE {statement}")
     relations = tuple(name for step in steps for name in (step.name, step.query.base_name, step.query.right_name)
                       if name is not None)
-    return _BoundChain(tuple(bound), key_type, indices[0], len(report), relations)
+    return _BoundChain(tuple(bound), key_type, indices[0], len(report), relations, statement)
 
 
 def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
@@ -364,8 +368,10 @@ def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
             for step, key_col in chain.steps]
 
 
-def _trace_chain(connection, chain, key, value, prepared):
+def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     parameter = _key_parameter(connection, chain.key_type, value)
+    if standalone and chain.ordered_sql is not None:
+        _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         try:
@@ -400,13 +406,10 @@ def trace_row(connection, sql: str, key: str, value) -> dict:
     """
     steps = parse_chain(sql, connection=connection)
     if steps is not None:
-        chain = _bind_chain(connection, steps, key, trace=True)
-        return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain))
+        chain = _bind_chain(connection, steps, key)
+        return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain),
+                            standalone=True)
     plan = parse_query(sql, connection=connection)
     key_col = _key_column(plan, key)
-    if plan.order_start is not None:
-        # As in _bind_chain, surface binding errors before reading any rows.
-        connection.execute(f"DESCRIBE {plan.statement_sql}")
-        _evaluate_ordered_report(connection, plan.statement_sql)
     connection.execute(f"EXPLAIN {plan.trace_sql}")
-    return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan, key_col))
+    return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan, key_col), standalone=True)

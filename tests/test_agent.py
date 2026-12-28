@@ -370,6 +370,8 @@ def test_bounded_stages_and_project(tmp_path):
     ("window_function", "SELECT id, row_number() OVER () FROM orders"),
     ("aggregate", "SELECT count(*) FROM orders"),
     ("expression", "SELECT abs(id) FROM orders"),
+    ("key_projection", "WITH a AS (SELECT o.id+0 AS id FROM orders o ORDER BY id) SELECT missing FROM a"),
+    ("key_projection", "WITH a AS (SELECT o.id+0 AS id, CAST('bad' AS INT) n FROM orders o ORDER BY id) SELECT * FROM a"),
     ("key_projection", "SELECT o.id, o.id FROM orders o"),
     ("key_projection", "WITH a AS (SELECT o.id FROM orders o) SELECT id+1 FROM a"),
     ("cte", "WITH a AS (SELECT o.id FROM orders o) SELECT id FROM orders"),

@@ -8,6 +8,7 @@ import pytest
 
 from sqlwhy import audit_rows, trace_row
 from sqlwhy.cli import main
+from sqlwhy.query import UnsupportedSQLShape
 
 
 @pytest.mark.parametrize("sorts", ["repro", "a", "b", "c", "abc", "abcd"])
@@ -41,6 +42,15 @@ def test_sorted_view_does_not_force_other_keys_in_later_stages(tmp_path, capsys,
     assert not output.err and "PRIVATE_BAD" not in output.out
     assert json.loads(output.out) == expected
 
+
+def _outcome(con, operation, sql):
+    try:
+        return operation(con, sql, "id", 1)
+    except (ValueError, duckdb.Error) as err:
+        if str(err).startswith("The whole ordered report must run"):
+            assert operation is trace_row
+            return "full evaluation failed"
+        return type(err), getattr(err, "reason", None)
 
 def test_seeded_stage_sql_matches_after_full_evaluation(monkeypatch):
     rng = random.Random(521902)
@@ -80,6 +90,71 @@ def test_seeded_stage_sql_matches_after_full_evaluation(monkeypatch):
             stages = calls.copy()
             calls.clear()
             assert trace_row(con, ordered, "id", 1) == expected
-            assert calls[1][0].startswith("SELECT system.main.count(COLUMNS(*)) FROM (")
-            assert "ORDER /* ) */ BY" in calls[1][0]
-            assert calls[2:] == stages
+            evaluation = next(j for j, (sql, _) in enumerate(calls)
+                              if sql.startswith("SELECT system.main.count(COLUMNS(*)) FROM ("))
+            assert "ORDER /* ) */ BY" in calls[evaluation][0]
+            binding = next(j for j, (sql, _) in enumerate(calls) if "ORDER /* ) */ BY" in sql)
+            assert calls[binding][0].startswith("DESCRIBE ")
+            assert binding < evaluation
+            calls.pop(evaluation)
+            calls.pop(binding)
+            assert calls == stages
+
+            # An earlier invalid key must win even if a later SELECT cannot bind.
+            def invalid(sql):
+                return sql.replace("t.id,", "t.id+0 AS id,", 1).replace("SELECT id FROM c", "SELECT missing FROM c")
+
+            for operation in (trace_row, audit_rows):
+                error = _outcome(con, operation, invalid(plain))
+                assert error == (UnsupportedSQLShape, "key_projection")
+                assert _outcome(con, operation, invalid(ordered)) == error
+
+
+@pytest.mark.parametrize("operation", [trace_row, audit_rows])
+@pytest.mark.parametrize("template,key,error", [
+    ("WITH a AS (SELECT id+0 AS id FROM t{}) SELECT missing FROM a", "id", UnsupportedSQLShape),
+    ("WITH a AS (SELECT id+0 AS id, s::INT n FROM t{}) SELECT * FROM a", "id", UnsupportedSQLShape),
+    ("WITH a AS (SELECT id, s::INT n FROM t{}) SELECT * FROM a", "missing", ValueError),
+    ("SELECT id, s::INT n FROM t{}", "missing", duckdb.BinderException),
+])
+def test_rejected_key_preserves_transaction(operation, template, key, error):
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t(id INT, s VARCHAR)")
+        con.execute("BEGIN")
+        con.execute("INSERT INTO t VALUES (1, 'PRIVATE_BAD')")
+        for sort in ("", " ORDER BY id"):
+            with pytest.raises(error) as failure:
+                operation(con, template.format(sort), key, 1)
+            if error is UnsupportedSQLShape:
+                assert failure.value.reason == "key_projection"
+                assert str(failure.value).startswith("CTE 'a':")
+            assert con.execute("SELECT id FROM t").fetchall() == [(1,)]
+        con.execute("INSERT INTO t VALUES (2, '2')")
+        con.execute("COMMIT")
+        assert con.execute("SELECT id FROM t ORDER BY id").fetchall() == [(1,), (2,)]
+
+
+@pytest.mark.parametrize("chain", [False, True])
+def test_reject_inexact_target_before_evaluating_report(chain):
+    sql = "SELECT id, s::INT n FROM t ORDER BY n"
+    if chain:
+        sql = f"WITH a AS ({sql}) SELECT * FROM a"
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t AS SELECT 1 id, 'bad' s")
+        with pytest.raises(ValueError, match="cannot be represented exactly"):
+            trace_row(con, sql, "id", 1.5)
+
+
+@pytest.mark.parametrize("operation", [trace_row, audit_rows])
+def test_ordered_error_pairs(operation):
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t AS SELECT 1 id, 'bad' s")
+        for projection in ("id", "id+0 AS id", "id, id", "missing AS id", "id, s::INT n"):
+            for final in ("*", "id+1", "missing"):
+                template = f"WITH a AS (SELECT {projection} FROM t{{}}) SELECT {final} FROM a"
+                plain = _outcome(con, operation, template.format(""))
+                ordered = _outcome(con, operation, template.format(" ORDER BY 1"))
+                if operation is trace_row and projection == "id, s::INT n" and final == "*":
+                    assert ordered == "full evaluation failed"
+                else:
+                    assert ordered == plain, template

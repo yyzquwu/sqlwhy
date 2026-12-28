@@ -60,7 +60,7 @@ Reason codes apply to unsupported shapes the parser can read. For example, DuckD
 
 ## Report ordering (unreleased since 2.0.0)
 
-Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. Unary plus, including `+1` and `+id`, is an unsupported expression. Ordering adds no trace stage. Audit examples still follow source-key order.
+Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. Unary plus, including `+1` and `+id`, is an unsupported expression. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
 
 Standalone ordered traces pay for the full report and sort on every call, even for one key. An alias, position or `ALL` can require a failing conversion on a different key. Binding errors retain DuckDB's diagnostics. If full-report execution fails, Python and the trace CLI report “The whole ordered report must run before one key can be traced. It failed. Run the report or sqlwhy audit to see the cause.” Audit and check retain DuckDB's execution diagnostics, which can include values and SQL. Agent JSON and MCP keep their count-only error contract.
 
