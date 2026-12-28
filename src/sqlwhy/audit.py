@@ -20,33 +20,35 @@ def _audit_sql(plan, key_col, index, width, text_key, statement_sql=None, relati
     counts = _cte_name("counts", plan, relations)
     totals = _cte_name("totals", plan, relations)
     columns = ", ".join(f"c{i}" for i in range(width))
-    sample = "decode(min(encode(k)) FILTER (WHERE is_source))" if text_key else "k"
+    sample = "system.main.decode(system.main.min(system.main.encode(k)) FILTER (WHERE is_source))" if text_key else "k"
     # The column counts force DuckDB to evaluate the original projection, including fallible casts.
     return f"""
         WITH {report}({columns}) AS MATERIALIZED (
             {statement_sql or plan.statement_sql}
         ), {counts} AS (
             SELECT k, {sample} AS sample_value,
-                   count(*) FILTER (WHERE is_source) AS source_rows,
-                   count(*) FILTER (WHERE NOT is_source) AS output_rows
+                   system.main.count(*) FILTER (WHERE is_source) AS source_rows,
+                   system.main.count(*) FILTER (WHERE NOT is_source) AS output_rows
             FROM (
                 SELECT {key_col} AS k, TRUE AS is_source FROM {plan.base_sql}
                 UNION ALL
                 SELECT c{index}, FALSE FROM {report}
             ) AS all_rows
             GROUP BY k
-            HAVING count(*) FILTER (WHERE is_source) > 0
+            HAVING system.main.count(*) FILTER (WHERE is_source) > 0
         ), {totals} AS (
-            SELECT count(*) AS report_rows, count(COLUMNS(*)) FROM {report}
+            SELECT system.main.count(*) AS report_rows, system.main.count(COLUMNS(*)) FROM {report}
         )
         SELECT source_rows, source_keys, violation_count, matched_report_rows,
-               ARRAY(SELECT struct_pack(value := sample_value, source_rows := source_rows, output_rows := output_rows)
-                     FROM {counts} WHERE output_rows <> ? ORDER BY k ASC NULLS FIRST LIMIT ?),
+               (SELECT system.main.list(example ORDER BY k ASC NULLS FIRST)
+                FROM (SELECT k, system.main.struct_pack(
+                          value := sample_value, source_rows := source_rows, output_rows := output_rows) AS example
+                      FROM {counts} WHERE output_rows <> ? ORDER BY k ASC NULLS FIRST LIMIT ?) AS samples),
                {totals}.*
         FROM (
-            SELECT coalesce(sum(source_rows), 0) AS source_rows, count(*) AS source_keys,
-                   count(*) FILTER (WHERE output_rows <> ?) AS violation_count,
-                   coalesce(sum(output_rows), 0) AS matched_report_rows
+            SELECT coalesce(system.main.sum(source_rows), 0) AS source_rows, system.main.count(*) AS source_keys,
+                   system.main.count(*) FILTER (WHERE output_rows <> ?) AS violation_count,
+                   coalesce(system.main.sum(output_rows), 0) AS matched_report_rows
             FROM {counts}
         ) AS summary CROSS JOIN {totals}
     """
