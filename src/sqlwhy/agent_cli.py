@@ -56,7 +56,7 @@ async def _serve(project):
         from mcp.server.stdio import stdio_server
         from mcp.types import TextContent, Tool
     except ImportError:
-        raise SystemExit('Install the MCP extra with python -m pip install ".[mcp]" in the checkout.') from None
+        raise SystemExit('Install the MCP extra with python -m pip install "sqlwhy[mcp]".') from None
 
     server = Server("sqlwhy", version=version("sqlwhy"))
     lock = asyncio.Lock()

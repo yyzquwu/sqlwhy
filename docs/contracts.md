@@ -1,6 +1,13 @@
-# sqlwhy 1.x contracts
+# sqlwhy 2.x contracts
 
 The CLI runs locally. Use deterministic input tables or views built from the same data snapshot. A row-count or value difference describes the data; the expected grain and the business decision belong to the author of the check.
+
+## Upgrading from 1.x
+
+- Integer and DECIMAL trace targets must be exact. For example, `--trace id=1.1` on an INTEGER key now exits 2 instead of selecting 1.
+- Named CSV and Parquet inputs use only stored columns. In `year=2026/orders.csv`, include a `year` column to check it.
+- SQL files keep their line endings. A literal containing CRLF now compares unequal to the same text with LF.
+- Decimal values print as fixed-point strings. For example, `1E-7` prints as `0.0000001`.
 
 ## Commands and exit codes
 
@@ -12,6 +19,8 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 | `sqlwhy check project.toml` | Any named check fails | All completed checks in file order |
 
 Exit 0 means completion with the supplied expectations met. Exit 2 means the command could not complete. For CLI JSON on completed runs, read stdout regardless of exit 0 or 1. On an input or execution error, read stderr. For a suite execution error, the CLI reports the failing check and emits no partial JSON report. Standalone traces can write expectation diagnostics to stderr on exit 1. `--limit 0` preserves totals and suppresses examples for audit, diff and check.
+
+For `--trace` and Python `trace_row`, supply a target that the integer or DECIMAL source type can represent exactly. For example, `1.234` for DECIMAL(6,2) raises a Python `ValueError` and the CLI exits 2. FLOAT and DOUBLE keys still use DuckDB’s nearest-value comparison.
 
 SQL files are decoded as `utf-8-sig`, which strips an optional UTF-8 BOM and preserves CRLF, LF and lone CR. Line endings inside multi-line literals affect comparisons, so the same query saved with different line endings can produce different results.
 
@@ -32,7 +41,7 @@ An audit's key refers to the leftmost source column before any rename. A diff's 
 
 ## Machine-readable results
 
-Consumers may rely on these fields in 1.x and should accept additional fields. Human-readable formatting and diagnostic wording can change.
+Consumers may rely on these fields in 2.x and should accept additional fields. Human-readable formatting and diagnostic wording can change.
 
 - A trace includes `target`, `status`, `output_rows` and `stages`. Status is `present`, `removed` or `source_absent`. Each stage carries its clause and before/after counts. In a CTE trace, `cte` names the step or is null for the outer SELECT.
 - An audit includes `source_rows`, `source_keys`, `report_rows`, `expected_rows`, `key`, `violation_count`, and `examples`. NULL source keys form one group.
