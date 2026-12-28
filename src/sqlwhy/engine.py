@@ -264,8 +264,9 @@ def _temporal_parameter(connection, key_type, value):
             raise ValueError(error)
     # DuckDB can bind a pandas timestamp's underlying placeholder year.
     if isinstance(value, date) and (value.year < 1 or value.year > 9999):
-        if not isinstance(value, datetime) or value.utcoffset() is None:
-            value = text
+        if isinstance(value, datetime) and value.utcoffset() is not None:
+            raise ValueError(error)
+        value = text
     if key_type.id == "date":
         # DATE ignores the suffix after year, month and day, even a zone.
         parts = re.split(r"\d+", text, maxsplit=3)

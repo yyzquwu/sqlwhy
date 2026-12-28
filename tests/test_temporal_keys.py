@@ -165,13 +165,21 @@ def test_extended_year_uses_iso_text(con, kind):
         def isoformat(self):
             return f"{self.year:04d}-01-01T00:00:00"
 
+    class AwareStamp(ExtendedStamp):
+        def isoformat(self):
+            return super().isoformat() + "+00:00"
+
     target = ExtendedStamp(1972, 1, 1)
+    aware = AwareStamp(1972, 1, 1, tzinfo=timezone.utc)
     con.execute(f"CREATE TABLE t AS SELECT make_date(y, 1, 1)::{kind} k, y "
                 "FROM (VALUES (-1), (0), (10000), (70000), (1972)) years(y)")
     for year in (-1, 0, 10000, 70000):
         target.year = year
         sql = f"SELECT k FROM t WHERE y = {year}"
         assert trace_row(con, sql, "k", target)["output_rows"] == 1
+        aware.year = year
+        with pytest.raises(ValueError, match=f"^Trace target cannot be represented exactly as {kind}[.]$"):
+            trace_row(con, "SELECT k FROM t", "k", aware)
     target.isoformat = lambda: "unreadable"
     with pytest.raises(duckdb.ConversionException):
         trace_row(con, "SELECT k FROM t", "k", target)
