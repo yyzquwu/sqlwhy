@@ -1,5 +1,6 @@
 """Compare CTE lineage and counts with the original DuckDB report."""
 
+import traceback
 from collections import Counter
 
 import duckdb
@@ -197,3 +198,44 @@ def test_stage_conversion_error_labels_the_cte(con):
     for run in (lambda: trace_row(con, sql, "id", 2), lambda: audit_rows(con, sql, "id", 1)):
         with pytest.raises(duckdb.ConversionException, match="CTE 'ordered':"):
             run()
+
+
+def test_guarded_trace_filters_key_before_cast_in_scan_and_replay(con):
+    con.execute("CREATE TABLE t AS FROM (VALUES (81001, '1'), (81002, 'PRIVATE_BAD')) v(id, s)")
+    sql = """WITH a AS (SELECT id, s FROM t WHERE s::INT > 0 AND id > 0)
+             SELECT id FROM a WHERE id = 81001"""
+    assert con.execute(sql).fetchall() == [(81001,)]
+    con.execute("BEGIN TRANSACTION READ ONLY")
+    result = trace_row(con, sql, "id", "81001")
+    assert [stage["after"] for stage in result["stages"]] == [1, 1, 1]
+    assert result["stages"][1]["truth_counts"]["UNCLASSIFIED"] == 0
+    assert audit_rows(con, sql, "id", 0)["examples"] == [trace_row(con, sql, "id", 81001)]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_lookup_cast_error_does_not_expose_unrelated_values(con, wrapped):
+    con.execute("CREATE TABLE lookup AS FROM (VALUES ('1'), ('PRIVATE_BAD')) v(k)")
+    sql = "SELECT o.id FROM orders o LEFT JOIN lookup l ON o.id = l.k"
+    if wrapped:
+        sql = f"WITH joined AS ({sql}) SELECT id FROM joined"
+    with pytest.raises(duckdb.ConversionException) as failure:
+        trace_row(con, sql, "id", 1)
+    assert "PRIVATE_BAD" not in "".join(traceback.format_exception(failure.value))
+    assert failure.value.__cause__ is failure.value.__context__ is None
+    assert "JOIN" in str(failure.value)
+    if wrapped:
+        assert "CTE 'joined'" in str(failure.value)
+
+
+def test_sample_input_from_view_can_fail_before_key_filter(con):
+    con.execute("""
+        CREATE TABLE t AS FROM (VALUES (1, '2'), (2, 'PRIVATE_BAD')) v(id, s);
+        CREATE VIEW items AS SELECT id, s::INT n FROM t OFFSET 0;
+    """)
+    with pytest.raises(duckdb.ConversionException, match="WHERE") as failure:
+        trace_row(con, "SELECT id FROM items WHERE n > 0", "id", 1)
+    assert "PRIVATE_BAD" not in "".join(traceback.format_exception(failure.value))
+    assert failure.value.__cause__ is failure.value.__context__ is None
+
+    with pytest.raises(duckdb.ConversionException, match="PRIVATE_BAD"):
+        trace_row(con, "SELECT id FROM t WHERE s::INT > 0", "id", 2)

@@ -98,11 +98,14 @@ def _sample_type(kind):
 
 
 def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key=False, text_inputs=(),
-          prefix="", relations=()) -> tuple[str, int]:
+          prefix="", relations=(), equality=False) -> tuple[str, int]:
     """Build a single read statement for counts and evidence from one snapshot."""
     rows = _cte_name("rows", plan, relations)
     ctes, stats = [], []
-    predicate = "IS NULL" if null_key else f"IS NOT DISTINCT FROM system.main.cast_to_type(?, {key})"
+    # Equality lets DuckDB combine the key with range filters and push it
+    # through CTEs. Keep null-safe matching for parameters that can bind NULL.
+    operator = "=" if equality else "IS NOT DISTINCT FROM"
+    predicate = "IS NULL" if null_key else f"{operator} system.main.cast_to_type(?, {key})"
     key_filter = f"WHERE {key} {predicate}"
     args = 1
     if plan.join_sql:
@@ -260,15 +263,40 @@ def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
     columns, types = _sample_columns(connection, plan, prefix)
     # Count-only callers still need bound types to classify guarded predicates.
     text_inputs = tuple(i for i, kind in enumerate(types.values()) if kind == "VARCHAR")
-    return columns, needs_native_guard(plan.where_expr, types), text_inputs, sample_inputs
+    native_only = needs_native_guard(plan.where_expr, types)
+    # Only a predicate projected after a physical source's key filter is
+    # confined to that key. Views can evaluate expressions before filtering.
+    wider_scan = bool(prefix or plan.join_sql or native_only) or connection.execute(
+        "SELECT 1 FROM system.main.duckdb_views() WHERE view_name = ? COLLATE NOCASE LIMIT 1",
+        [plan.base_name],
+    ).fetchone() is not None
+    return columns, native_only, text_inputs, sample_inputs, wider_scan
 
 
-def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=()):
-    columns, native_only, text_inputs, sample_inputs = prepared
+def _trace_stats(connection, statement, params, plan, wider_scan, label):
+    try:
+        return connection.execute(statement, params).fetchone()
+    except duckdb.Error as err:
+        if wider_scan:
+            stages = [name for name, clause in (("JOIN", plan.join_sql), ("WHERE", plan.where_sql)) if clause]
+            stage = " and ".join(stages) or "source"
+            reason = "A conversion" if isinstance(err, duckdb.ConversionException) else "Execution"
+            message = (f"{reason} failed during the {stage} trace. Evaluating this step on its own can include other rows. "
+                       "Run the step separately to diagnose it or use sqlwhy audit --limit 0 for report totals.")
+        else:
+            message = str(err)
+        failure = type(err)(label + message)
+    # Raising inside the handler would retain DuckDB's values in __context__.
+    raise failure
+
+
+def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label=""):
+    columns, native_only, text_inputs, sample_inputs, wider_scan = prepared
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
-                            text_inputs=text_inputs, prefix=prefix, relations=relations)
-    stats = connection.execute(statement, [value] * args).fetchone()
+                            text_inputs=text_inputs, prefix=prefix, relations=relations,
+                            equality=isinstance(value, (str, int, float, bytes)))
+    stats = _trace_stats(connection, statement, [value] * args, plan, wider_scan, label)
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -360,10 +388,8 @@ def _trace_chain(connection, chain, key, value, prepared):
     parameter = _key_parameter(connection, chain.key_type, value)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
-        try:
-            run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql, chain.relations)
-        except duckdb.Error as err:
-            raise type(err)(f"{_label(step.name)}: {err}") from err
+        run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql,
+                            chain.relations, f"{_label(step.name)}: ")
         if stages:
             if run[0]["after"] != stages[-1]["after"]:
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")

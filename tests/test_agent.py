@@ -387,3 +387,14 @@ def test_unknown_shape_reason(monkeypatch):
     assert failure.value.reason == "other"
     assert "private" not in str(failure.value)
     assert str(UnsupportedSQLShape("legacy")) == "legacy"
+
+
+def test_agent_traces_guarded_audit_example_without_other_keys(tmp_path):
+    cfg = tmp_path / "sqlwhy.toml"
+    cfg.write_text('version=1\ntables.t="input.csv"\n[[checks]]\nname="keep"\ntype="audit"\n'
+                   'key="id"\nexpect_rows=0\nsql="report.sql"\n')
+    (tmp_path / "input.csv").write_text("id,s\n81001,1\n81002,PRIVATE_BAD\n")
+    (tmp_path / "report.sql").write_text(
+        "WITH a AS (SELECT id, s FROM t WHERE s::INT > 0 AND id > 0) SELECT id FROM a WHERE id = 81001")
+    result = run_checks(cfg)["checks"][0]["result"]
+    assert result["examples"] == [dict(source_rows=1, output_rows=1, change_count=0, changes=[])]
