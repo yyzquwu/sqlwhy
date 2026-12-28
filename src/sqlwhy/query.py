@@ -58,7 +58,15 @@ class Query:
     where_expr: exp.Expr | None
     base_qualified: bool = False
     right_qualified: bool = False
-    ordered: bool = False
+    order_start: int | None = None
+
+    @property
+    def trace_sql(self):
+        if self.order_start is None:
+            return self.sql
+        # The validated sort ends at the last statement token. Keep trailing
+        # comments and the original line endings outside that span.
+        return self.sql[:self.order_start] + self.sql[len(self.statement_sql):]
 
 
 def _render(node: exp.Expr) -> str:
@@ -267,7 +275,7 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
     right_sql = _render(right) if right else None
     return Query(
         sql=sql, statement_sql=sql[:tokens[-1].end + 1], projections=tuple(stmt.expressions),
-        ordered=bool(order),
+        order_start=tokens[end].start if order else None,
         base_sql=_render(base), base_alias=base.alias_or_name, base_name=base.name,
         join_sql=f"{kind.upper()} JOIN {right_sql} ON {on_sql}" if kind else None,
         right_sql=right_sql, right_alias=right.alias_or_name if right else None,

@@ -8,7 +8,7 @@ from decimal import Context, Decimal, InvalidOperation
 
 import duckdb
 
-from .chain import ChainStep, _label, parse_chain
+from .chain import ChainStep, _label, parse_chain, trace_sql
 from .query import _FOLD, Query, UnsupportedSQLShape, _projected_keys, _with_context, needs_native_guard, parse_query
 
 _ID = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
@@ -312,8 +312,16 @@ class _BoundChain:
     relations: tuple[str, ...]
 
 
-def _bind_chain(connection, steps, key):
+def _bind_chain(connection, steps, key, *, trace=False):
     """Track an unambiguous direct key through DuckDB's bound output names."""
+    if any(step.query.order_start is not None for step in steps):
+        statement = steps[-1].statement_sql
+        connection.execute(f"DESCRIBE {statement}")
+        if trace:
+            _evaluate_ordered_report(connection, statement)
+        # A sort in any earlier CTE can force unrelated rows to be evaluated
+        # when a later stage runs in isolation. Audit examples use this plan too.
+        steps = parse_chain(trace_sql(steps), connection=connection)
     bound = []
     for step in steps:
         plan, prefix = step.query, step.prefix_sql
@@ -392,16 +400,13 @@ def trace_row(connection, sql: str, key: str, value) -> dict:
     """
     steps = parse_chain(sql, connection=connection)
     if steps is not None:
-        chain = _bind_chain(connection, steps, key)
-        if any(step.query.ordered for step in steps):
-            _evaluate_ordered_report(connection, steps[-1].statement_sql)
+        chain = _bind_chain(connection, steps, key, trace=True)
         return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain))
     plan = parse_query(sql, connection=connection)
     key_col = _key_column(plan, key)
-    if plan.ordered:
+    if plan.order_start is not None:
         # As in _bind_chain, surface binding errors before reading any rows.
         connection.execute(f"DESCRIBE {plan.statement_sql}")
         _evaluate_ordered_report(connection, plan.statement_sql)
-    else:
-        connection.execute(f"EXPLAIN {plan.sql}")
+    connection.execute(f"EXPLAIN {plan.trace_sql}")
     return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan, key_col))
