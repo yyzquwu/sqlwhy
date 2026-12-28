@@ -61,17 +61,18 @@ def _columns(connection, relation, prefix=""):
 def _temporal_sql(col, kind):
     """Format before Python can conflate infinities with finite extrema."""
     day = f"CAST({col} AS DATE)"
-    iso = (f"CASE WHEN system.main.year({day}) < 0 THEN system.main.printf('-%04d', -system.main.year({day})) "
-           f"|| system.main.strftime({day}, '-%m-%d') "
+    iso = (f"CASE WHEN system.main.year({day}) < 0 THEN system.main.printf('-%04d%s', "
+           f"system.main.abs(system.main.year({day})), system.main.strftime({day}, '-%m-%d')) "
            f"ELSE system.main.strftime({day}, '%Y-%m-%d') END")
     if kind == "date":
         return iso
     # The first partial day overflows DuckDB's timestamp formatter. Format
     # the date and clock independently, including all six fractional digits.
     clock = f"CAST({col} AS TIME)"
-    fraction = f"(system.main.microsecond({clock}) % 1000000)"
-    return (f"CASE WHEN system.main.isfinite({col}) THEN ({iso}) || 'T' || system.main.left(CAST({clock} AS VARCHAR), 8) "
-            f"|| CASE WHEN {fraction} = 0 THEN '' ELSE system.main.printf('.%06d', {fraction}) END "
+    fraction = f"system.main.mod(system.main.microsecond({clock}), 1000000)"
+    return (f"CASE WHEN system.main.isfinite({col}) THEN system.main.printf('%sT%s%s', ({iso}), "
+            f"system.main.left(CAST({clock} AS VARCHAR), 8), "
+            f"CASE WHEN {fraction} = 0 THEN '' ELSE system.main.printf('.%06d', {fraction}) END) "
             f"ELSE CAST({col} AS VARCHAR) END")
 
 
@@ -93,7 +94,7 @@ def _sample_columns(connection, plan, prefix):
         if kind.id in ("date", "timestamp"):
             samples.append(_temporal_sql(col, kind.id))
         elif kind.id in ("time_ns", "timestamp_ns"):
-            samples.append(f"replace(CAST({col} AS VARCHAR), ' ', 'T')")
+            samples.append(f"system.main.replace(CAST({col} AS VARCHAR), ' ', 'T')")
         elif projected != kind:
             samples.append(f"CAST({col} AS {projected})")
         else:
@@ -133,14 +134,14 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
             f"{unmatched} AS (SELECT 1 FROM {plan.base_sql} ANTI JOIN {plan.right_sql}"
             f" ON {plan.on_sql}\n{key_filter})",
         ])
-        stats.extend([f"(SELECT count(*) FROM {source})", f"(SELECT count(*) FROM {unmatched})"])
+        stats.extend([f"(SELECT system.main.count(*) FROM {source})", f"(SELECT system.main.count(*) FROM {unmatched})"])
         args += 2
 
-    stats.append("count(*)")
+    stats.append("system.main.count(*)")
     select, fields = "1", ""
     join = plan.join_sql or ""
     if plan.where_sql and native_only:
-        stats.append(f"(SELECT count(*) FROM {plan.base_sql} {join}\n{key_filter} AND ({plan.where_sql}\n))")
+        stats.append(f"(SELECT system.main.count(*) FROM {plan.base_sql} {join}\n{key_filter} AND ({plan.where_sql}\n))")
         args += 1
     elif plan.where_sql:
         inputs = [f"input{i}" for i in range(len(columns))]
@@ -148,11 +149,11 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
         select = ", ".join([outcome, *plan.where_columns]) if inputs else outcome
         fields = f"({', '.join(['outcome', *inputs])})"
         tests = ("TRUE", "FALSE", "NULL")
-        stats.extend(f"count(*) FILTER (WHERE outcome IS {test})" for test in tests)
+        stats.extend(f"system.main.count(*) FILTER (WHERE outcome IS {test})" for test in tests)
         if inputs:
             # Preserve SQL's collation order, then resolve ties by the original UTF-8 bytes.
             terms = [f"{col} ASC NULLS FIRST" for col in inputs]
-            terms.extend(f"encode(input{i}) ASC NULLS FIRST" for i in text_inputs)
+            terms.extend(f"system.main.encode(input{i}) ASC NULLS FIRST" for i in text_inputs)
             order = ", ".join(terms)
             # Keep native ordering through LIMIT, then format the selected inputs.
             sample = ", ".join(f"{name} := {expr}" for name, expr in zip(inputs, columns, strict=True))
@@ -283,10 +284,10 @@ def _temporal_parameter(connection, key_type, value):
         # Only sqlwhy's ISO spelling on the first partial day needs integer
         # binding: DuckDB's timestamp parser overflows at midnight.
         day, clock = text.split("T")
-        micros, = connection.execute("""
-            SELECT (?::DATE - DATE '1970-01-01')::HUGEINT * 86400000000 + system.main.epoch_us(?::TIME)
+        days, micros = connection.execute("""
+            SELECT system.main.date_diff('day', DATE '1970-01-01', ?::DATE), system.main.epoch_us(?::TIME)
         """, [day, clock]).fetchone()
-        return _FirstDay(micros)
+        return _FirstDay(days * 86_400_000_000 + micros)
     return value
 
 

@@ -176,7 +176,7 @@ The caller owns the connection and transaction. The CLI opens `--db` read-only o
 
 Audit and trace support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add one INNER or LEFT equijoin and a row-level WHERE. Stages follow logical SQL order. Compound filters are explained as a whole.
 
-- Supported keys include booleans, fixed-width integers, decimals, floating-point values, text, blobs and UUIDs. The pinned 2.0.0 release excludes temporal and nested audit and diff keys. The unreleased checkout also supports DATE and plain microsecond TIMESTAMP. See the [checkout contracts](docs/contracts.md#python).
+- Audit keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs and UUIDs. The unreleased checkout adds DATE and plain microsecond TIMESTAMP to that list. The pinned 2.0.0 release supports temporal lookups in trace only. Nested audit and diff keys remain unsupported. See the [checkout contracts](docs/contracts.md#python).
 - Branches, grouping, window functions, DISTINCT, ORDER BY, LIMIT, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
 - The trace measures row survival before projection. It skips conversion errors in the SELECT list. DuckDB may push a later filter ahead of an earlier cast, so a CTE can fail in isolation even when the full query succeeds. Try `audit --limit 0` for native totals alone.
 

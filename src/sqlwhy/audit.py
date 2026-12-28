@@ -28,17 +28,17 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
             {statement_sql or plan.statement_sql}
         ), {counts} AS (
             SELECT k, {sample} AS sample_value,
-                   count(*) FILTER (WHERE is_source) AS source_rows,
-                   count(*) FILTER (WHERE NOT is_source) AS output_rows
+                   system.main.count(*) FILTER (WHERE is_source) AS source_rows,
+                   system.main.count(*) FILTER (WHERE NOT is_source) AS output_rows
             FROM (
                 SELECT {key_col} AS k, TRUE AS is_source FROM {plan.base_sql}
                 UNION ALL
                 SELECT c{index}, FALSE FROM {report}
             ) AS all_rows
             GROUP BY k
-            HAVING count(*) FILTER (WHERE is_source) > 0
+            HAVING system.main.count(*) FILTER (WHERE is_source) > 0
         ), {totals} AS (
-            SELECT count(*) AS report_rows, count(COLUMNS(*)) FROM {report}
+            SELECT system.main.count(*) AS report_rows, system.main.count(COLUMNS(*)) FROM {report}
         )
         SELECT source_rows, source_keys, violation_count, matched_report_rows,
                (SELECT system.main.list(
@@ -47,9 +47,9 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
                 FROM (SELECT * FROM {counts} WHERE output_rows <> ? ORDER BY k ASC NULLS FIRST LIMIT ?)),
                {totals}.*
         FROM (
-            SELECT coalesce(sum(source_rows), 0) AS source_rows, count(*) AS source_keys,
-                   count(*) FILTER (WHERE output_rows <> ?) AS violation_count,
-                   coalesce(sum(output_rows), 0) AS matched_report_rows
+            SELECT coalesce(system.main.sum(source_rows), 0) AS source_rows, system.main.count(*) AS source_keys,
+                   system.main.count(*) FILTER (WHERE output_rows <> ?) AS violation_count,
+                   coalesce(system.main.sum(output_rows), 0) AS matched_report_rows
             FROM {counts}
         ) AS summary CROSS JOIN {totals}
     """
