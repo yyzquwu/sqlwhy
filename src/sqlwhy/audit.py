@@ -100,9 +100,6 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
                     else _prepare_trace(connection, plan, key_col, sample_inputs=_sample_inputs))
         for sample in samples:
             value = sample["value"]
-            # Print a replayable key even when DuckDB rejects exponent notation at this scale.
-            if key_type.id == "decimal" and value is not None:
-                value = format(value, "f")
             trace = (_trace_chain(connection, chain, key, value, prepared) if steps is not None
                      else _trace(connection, plan, key, key_col, value, prepared))
             if (trace["output_rows"], trace["stages"][0]["after"]) != (sample["output_rows"], sample["source_rows"]):

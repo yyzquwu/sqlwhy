@@ -23,7 +23,8 @@ def test_trace_source_decimal_without_double_rounding(con, sql):
     con.execute("CREATE TABLE t AS SELECT '0.01'::DECIMAL(38,38) AS id")
     value = con.execute(SQL).fetchone()[0]
     result = trace_row(con, sql, "id", value)
-    assert result["target"]["value"] == str(value)
+    assert isinstance(result["target"]["value"], Decimal)
+    assert result["target"]["value"].as_tuple() == value.as_tuple()
     assert result["status"] == "present"
     assert result["output_rows"] == 1
 
@@ -34,9 +35,10 @@ def test_audit_replays_distinct_decimal_examples(con, sql):
     con.execute("INSERT INTO t VALUES ('0.01'), ('0.01'), ('0.01000000000000000000000000000000000001')")
     result = audit_rows(con, sql, "id", 0)
     assert result["violation_count"] == 2
+    assert all(isinstance(e["target"]["value"], Decimal) for e in result["examples"])
     assert [(e["target"]["value"], e["output_rows"]) for e in result["examples"]] == [
-        ("0.01000000000000000000000000000000000000", 2),
-        ("0.01000000000000000000000000000000000001", 1),
+        (Decimal("0.01000000000000000000000000000000000000"), 2),
+        (Decimal("0.01000000000000000000000000000000000001"), 1),
     ]
 
 
@@ -153,3 +155,66 @@ def test_cli_rejects_fractional_integer_target(tmp_path, capsys):
     output = capsys.readouterr()
     assert not output.out
     assert "cannot be represented exactly" in output.err
+
+
+class CustomFloat(float):
+    def __repr__(self):
+        return f"CustomFloat({float(self)})"
+
+
+@pytest.mark.parametrize("wrap", [float, CustomFloat, duckdb.DoubleValue, duckdb.FloatValue])
+@pytest.mark.parametrize("number,scale", [(1.0, 24), (0.1, 24), (1e22, 15)])
+def test_float_selects_exact_decimal_instead_of_binary_cast(con, wrap, number, scale):
+    target = wrap(number)
+    exact = format(Decimal(repr(number)), "f")
+    con.execute(f"CREATE TABLE t(id DECIMAL(38,{scale}))")
+    con.execute("INSERT INTO t VALUES (?), (?), (?)", [exact, exact, target])
+    assert con.execute("SELECT count(DISTINCT id) FROM t").fetchone() == (2,)
+    assert trace_row(con, SQL, "id", target)["output_rows"] == 2
+
+
+def test_nonfinite_float_cannot_target_decimal(con):
+    con.execute("CREATE TABLE t(id DECIMAL(38,24))")
+    for target in [float("inf"), float("-inf"), float("nan")]:
+        with pytest.raises(ValueError, match="cannot be represented exactly"):
+            trace_row(con, SQL, "id", target)
+
+
+def test_cli_decimal_evidence_and_json_keys_are_replayable(tmp_path, capsys):
+    db = tmp_path / "keys.duckdb"
+    key = "0." + "0" * 37 + "1"
+    with duckdb.connect(str(db)) as con:
+        con.execute("CREATE TABLE t(id DECIMAL(38,38))")
+        con.execute("INSERT INTO t VALUES (?)", [key])
+        con.execute("CREATE TABLE empty_keys AS FROM t LIMIT 0")
+        example, = audit_rows(con, SQL, "id", 0)["examples"]
+        assert isinstance(example["target"]["value"], Decimal)
+        assert example["target"]["value"] == Decimal("1E-38")
+
+    query = tmp_path / "report.sql"
+    query.write_text(SQL + " WHERE id IS NOT NULL", encoding="utf-8")
+    project = tmp_path / "suite.toml"
+    project.write_text('''version = 1
+database = "keys.duckdb"
+[[checks]]
+name = "keys"
+type = "diff"
+before = "t"
+after = "empty_keys"
+key = "id"
+''', encoding="utf-8")
+    args = [str(query), "--db", str(db)]
+    audit = ["audit", *args, "--key", "id", "--expect-rows", "0"]
+    assert main([*audit, "--json"]) == 1
+    printed = json.loads(capsys.readouterr().out)["examples"][0]["target"]["value"]
+    assert printed == key
+    trace = [*args, "--trace", f"id={printed}"]
+    diff = ["diff", "t", "empty_keys", "--db", str(db), "--key", "id"]
+    for command, code in [(trace, 0), (diff, 1), (["check", str(project)], 1)]:
+        for options in [[], ["--json"]]:
+            assert main([*command, *options]) == code
+            output = capsys.readouterr().out
+            assert json.dumps(key) in output
+            assert "1E-38" not in output
+            if options and command == trace:
+                assert json.loads(output)["output_rows"] == 1
