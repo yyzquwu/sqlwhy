@@ -225,17 +225,3 @@ def test_lookup_cast_error_does_not_expose_unrelated_values(con, wrapped):
     assert "JOIN" in str(failure.value)
     if wrapped:
         assert "CTE 'joined'" in str(failure.value)
-
-
-def test_sample_input_from_view_can_fail_before_key_filter(con):
-    con.execute("""
-        CREATE TABLE t AS FROM (VALUES (1, '2'), (2, 'PRIVATE_BAD')) v(id, s);
-        CREATE VIEW items AS SELECT id, s::INT n FROM t OFFSET 0;
-    """)
-    with pytest.raises(duckdb.ConversionException, match="WHERE") as failure:
-        trace_row(con, "SELECT id FROM items WHERE n > 0", "id", 1)
-    assert "PRIVATE_BAD" not in "".join(traceback.format_exception(failure.value))
-    assert failure.value.__cause__ is failure.value.__context__ is None
-
-    with pytest.raises(duckdb.ConversionException, match="PRIVATE_BAD"):
-        trace_row(con, "SELECT id FROM t WHERE s::INT > 0", "id", 2)

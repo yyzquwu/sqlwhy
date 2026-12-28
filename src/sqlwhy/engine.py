@@ -55,14 +55,15 @@ def _cte_name(label: str, plan: Query, relations=()) -> str:
 def _columns(connection, relation, prefix=""):
     if relation is None:
         return ()
-    return tuple(col[0] for col in connection.execute(f"{prefix}SELECT * FROM {relation} LIMIT 0").description)
+    return tuple(col[0] for col in connection.execute(f"DESCRIBE {prefix}SELECT * FROM {relation}").fetchall())
 
 
 def _sample_columns(connection, plan, prefix):
     if not plan.where_columns:
         return [], {}
     names = ", ".join(plan.where_columns)
-    info = connection.execute(f"{prefix}SELECT {names} FROM {plan.base_sql} {plan.join_sql or ''} LIMIT 0").description
+    # Bind lazily for DuckDB type objects. Even LIMIT 0 can execute a CTE.
+    info = connection.sql(f"{prefix}SELECT {names} FROM {plan.base_sql} {plan.join_sql or ''}").description
     types = {col: row[1] for col, row in zip(plan.where_columns, info, strict=True)}
     bound_types = {col: str(kind) for col, kind in types.items()}
     # DuckDB's Python client discards UNION tags even when the tag determines
@@ -263,40 +264,33 @@ def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
     columns, types = _sample_columns(connection, plan, prefix)
     # Count-only callers still need bound types to classify guarded predicates.
     text_inputs = tuple(i for i, kind in enumerate(types.values()) if kind == "VARCHAR")
-    native_only = needs_native_guard(plan.where_expr, types)
-    # Only a predicate projected after a physical source's key filter is
-    # confined to that key. Views can evaluate expressions before filtering.
-    wider_scan = bool(prefix or plan.join_sql or native_only) or connection.execute(
-        "SELECT 1 FROM system.main.duckdb_views() WHERE view_name = ? COLLATE NOCASE LIMIT 1",
-        [plan.base_name],
-    ).fetchone() is not None
-    return columns, native_only, text_inputs, sample_inputs, wider_scan
+    return columns, needs_native_guard(plan.where_expr, types), text_inputs, sample_inputs
 
 
-def _trace_stats(connection, statement, params, plan, wider_scan, label):
+def _trace_stats(connection, statement, params, plan, label):
     try:
         return connection.execute(statement, params).fetchone()
     except duckdb.Error as err:
-        if wider_scan:
-            stages = [name for name, clause in (("JOIN", plan.join_sql), ("WHERE", plan.where_sql)) if clause]
-            stage = " and ".join(stages) or "source"
-            reason = "A conversion" if isinstance(err, duckdb.ConversionException) else "Execution"
-            message = (f"{reason} failed during the {stage} trace. Evaluating this step on its own can include other rows. "
-                       "Run the step separately to diagnose it or use sqlwhy audit --limit 0 for report totals.")
-        else:
-            message = str(err)
-        failure = type(err)(label + message)
-    # Raising inside the handler would retain DuckDB's values in __context__.
-    raise failure
+        error_type = type(err)
+        reason = "failed"
+        if isinstance(err, duckdb.InterruptException):
+            reason = "was interrupted"
+        elif isinstance(err, duckdb.OutOfMemoryException):
+            reason = "ran out of memory"
+    # Raise outside the handler so __context__ cannot expose another row.
+    stages = [name for name, clause in (("JOIN", plan.join_sql), ("WHERE", plan.where_sql)) if clause]
+    stage = " and ".join(stages) or "source"
+    raise error_type(f"{label}{stage} trace {reason}. Other rows may have been read. "
+                     "Run the step separately to diagnose it or use sqlwhy audit --limit 0 for report totals.")
 
 
 def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label=""):
-    columns, native_only, text_inputs, sample_inputs, wider_scan = prepared
+    columns, native_only, text_inputs, sample_inputs = prepared
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
                             text_inputs=text_inputs, prefix=prefix, relations=relations,
                             equality=isinstance(value, (str, int, float, bytes)))
-    stats = _trace_stats(connection, statement, [value] * args, plan, wider_scan, label)
+    stats = _trace_stats(connection, statement, [value] * args, plan, label)
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -326,7 +320,7 @@ def _trace_result(key, value, stages):
 
 
 def _trace(connection, plan, key, key_col, value, prepared):
-    key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
+    key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][1]
     parameter = _key_parameter(connection, key_type, value)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
@@ -355,9 +349,7 @@ def _bind_chain(connection, steps, key):
                 key_col = f"{_quote(plan.base_alias)}.{_quote(key_names[0])}"
             else:
                 key_col = _key_column(plan, key, source_names)
-                key_name, key_type = connection.execute(
-                    f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0"
-                ).description[0][:2]
+                key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
                 key_names = (key_name,)
             report = connection.execute(f"DESCRIBE {step.statement_sql}").fetchall()
             indices = _projected_keys(plan, key_names, source_names, _columns(connection, plan.right_sql, prefix),
