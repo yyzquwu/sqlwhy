@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Literal
 
 import duckdb
@@ -28,8 +29,8 @@ _CAST_TYPES = {
 class UnsupportedSQLShape(ValueError):
     """The query is outside the SQL shapes that sqlwhy can trace or audit."""
 
-    def __init__(self, message, *, reason="other"):
-        super().__init__(message)
+    def __init__(self, *args, reason="other"):
+        super().__init__(*args)
         self.reason = reason
 
 
@@ -88,7 +89,23 @@ def _column(node, star=False):
             and not _extra(node, {"this", "table"}))
 
 
-def _scalar(expr, clause, sql):
+def _is_call(node, tokens):
+    # Operators such as ^ share a Func class with calls such as POWER(...).
+    start = node.meta.get("start")
+    calls = (token for token, following in pairwise(tokens) if following.token_type == TT.L_PAREN)
+    if start is not None:
+        return any(token.start == start for token in calls)
+
+    # SQLGlot special parsers (e.g. IF and EXTRACT) omit the name offset.
+    names = ("POSITION",) if isinstance(node, exp.StrPosition) else node.sql_names()
+    for token in calls:
+        name = token.text.upper()
+        if token.token_type == TT.VAR and name in names:
+            return name == "IF" or name in _DUCKDB.parser_class.FUNCTION_PARSERS
+    return False
+
+
+def _scalar(expr, clause, sql, tokens):
     for node in expr.walk():
         if isinstance(node, exp.Column) and not _column(node):
             raise UnsupportedSQLShape(f"{clause} column references may use one source alias as qualifier")
@@ -105,14 +122,19 @@ def _scalar(expr, clause, sql):
         if isinstance(node, exp.Func):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
-            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason="function")
-        raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions")
+            reason = "function" if _is_call(node, tokens) else "other"
+            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason=reason)
+        reason = "aggregate" if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc) else "other"
+        raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions", reason=reason)
 
 
 def _unparen(node):
     while isinstance(node, exp.Paren):
         node = node.this
     return node
+
+
+_ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
 
 
 def _check_on(node):
@@ -123,8 +145,7 @@ def _check_on(node):
     elif not isinstance(node, exp.EQ) or not all(
         _column(_unparen(op)) for op in (node.this, node.expression)
     ):
-        raise UnsupportedSQLShape("JOIN ON must compare two columns for equality, with optional AND conditions",
-                                  reason="join_condition")
+        raise UnsupportedSQLShape(_ON_ERROR, reason="join_condition")
 
 
 def parse_query(sql: str, *, connection=None, prefix="") -> Query:
@@ -152,7 +173,7 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
         raise UnsupportedSQLShape("Expected a plain SELECT statement")
     extra = _extra(stmt, {"from_", "joins", "expressions", "where"})
     if extra:
-        reason = {"DISTINCT": "distinct", "GROUP": "group_by"}.get(extra, "other")
+        reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason)
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
@@ -183,7 +204,9 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
         names.add(right.alias_or_name.translate(_FOLD))
         if len(names) != 2:
             raise ValueError("JOIN sources must have different aliases")
-        _check_on(join.args.get("on"))
+        if join.args.get("on") is None:
+            raise UnsupportedSQLShape(_ON_ERROR, reason="join_type")
+        _check_on(join.args["on"])
 
     if not stmt.expressions:
         raise ValueError("SELECT must have a projection")
@@ -200,12 +223,12 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
             if expr is not star and not _column(expr, star=True):
                 raise UnsupportedSQLShape("SELECT wildcards may use one source alias as qualifier")
         else:
-            _scalar(expr, "SELECT", sql)
+            _scalar(expr, "SELECT", sql, tokens)
 
     where = stmt.args.get("where")
     where_columns = ()
     if where:
-        _scalar(where.this, "WHERE", sql)
+        _scalar(where.this, "WHERE", sql, tokens)
         cols = list(where.find_all(exp.Column, bfs=False))
         if any(not c.table and c.name.translate(_FOLD) in aliases for c in cols):
             raise UnsupportedSQLShape("WHERE may not reference an unqualified SELECT alias")

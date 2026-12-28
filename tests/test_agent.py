@@ -1,5 +1,6 @@
 import json
 import logging
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from shutil import copytree
@@ -77,6 +78,36 @@ def test_agent_skips_predicate_samples(monkeypatch):
     assert samples
 
 
+def assert_sanitized(error):
+    pending, seen = [error], set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        pending.extend(e for e in (current.__context__, current.__cause__) if e is not None)
+        for frame, _ in traceback.walk_tb(current.__traceback__):
+            if frame.f_globals.get("__name__") == "sqlwhy.agent":
+                pending.extend(v for v in frame.f_locals.values() if isinstance(v, BaseException))
+    assert seen == {error}
+    assert error.__context__ is error.__cause__ is None
+
+
+@pytest.mark.parametrize("call", [list_checks, run_checks])
+def test_missing_project_has_no_private_cause(tmp_path, call):
+    with pytest.raises(ValueError, match="Cannot load") as failure:
+        call(tmp_path / "private.toml")
+    assert_sanitized(failure.value)
+
+
+def test_shape_error_has_no_private_cause(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text("SELECT private_fn('private_literal') FROM private_table")
+    with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert_sanitized(failure.value)
+
+
 def test_private_diff_selection_and_errors(tmp_path):
     cfg = tmp_path / "private.toml"
     cfg.write_text('''version = 1
@@ -111,6 +142,7 @@ value = "private_amt"
         with pytest.raises(CheckError, match=reason) as err:
             run_checks(cfg)
         assert err.value.retry == {"names": [name], "limit": 3}
+        assert_sanitized(err.value)
         message = str(err.value)
         assert name in message
         assert all(other not in message for other in ("order coverage", "compare") if other != name)
@@ -131,6 +163,7 @@ value = "private_amt"
     cfg.write_text("private_bad_config = 1")
     with pytest.raises(ValueError, match="Cannot load") as err:
         list_checks(cfg)
+    assert_sanitized(err.value)
     assert "private" not in str(err.value)
 
 
@@ -219,6 +252,7 @@ def test_database_failure_has_no_check_retry(monkeypatch, error):
     with pytest.raises(ValueError, match="Cannot execute") as err:
         run_checks(DEMO)
     assert not isinstance(err.value, CheckError)
+    assert_sanitized(err.value)
     assert "private" not in str(err.value) and "Retry" not in str(err.value)
 
 
@@ -265,6 +299,21 @@ def test_bounded_stages_and_project(tmp_path):
 
 
 @pytest.mark.parametrize("reason, sql", [
+    ("join_type", "SELECT * FROM orders o, payments p"),
+    ("join_type", "SELECT * FROM orders o CROSS JOIN payments p"),
+    ("other", "SELECT CASE WHEN id > 0 THEN id END FROM orders"),
+    ("other", "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM payments)"),
+    ("other", "SELECT id ^ 2, power(id, 2) FROM orders"),
+    ("other", "SELECT id || id FROM orders"),
+    ("other", "SELECT id FROM orders WHERE id IN (SELECT id FROM payments)"),
+    ("other", "SELECT current_date FROM orders"),
+    ("function", "SELECT power(id, 2) FROM orders"),
+    ("function", "SELECT coalesce /* comment */ (id, 0) FROM orders"),
+    ("function", "SELECT if(id > 0, id, 0) FROM orders"),
+    ("function", "SELECT extract(year FROM id) FROM orders"),
+    ("function", "SELECT position('x' IN id) FROM orders"),
+    ("window_function", "SELECT row_number() OVER w FROM orders WINDOW w AS (ORDER BY id)"),
+    ("aggregate", "SELECT sum(id) FILTER (WHERE id > 0) FROM orders"),
     ("distinct", "SELECT DISTINCT id FROM orders"),
     ("group_by", "SELECT id, count(*) FROM orders GROUP BY id"),
     ("set_operation", "SELECT id FROM orders UNION SELECT id FROM payments"),

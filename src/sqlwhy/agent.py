@@ -58,7 +58,9 @@ def _suite(project):
     try:
         checks, connect = _load_project(project, read_sql=False)
     except (OSError, TypeError, ValueError):
-        raise ValueError("Cannot load the configured project. Check its TOML and file access.") from None
+        checks = None
+    if checks is None:
+        raise ValueError("Cannot load the configured project. Check its TOML and file access.")
     if len(checks) > MAX_CHECKS or any(len(name) > MAX_NAME for name, _, _ in checks):
         raise ValueError(f"Configure at most {MAX_CHECKS} checks with names up to {MAX_NAME} characters.")
     return checks, connect
@@ -132,6 +134,29 @@ def run_checks(project, names=None, *, limit=3) -> dict:
         if len(checks) != len(selected):
             raise ValueError("Unknown check name. Use exact names from list_checks.")
 
+    try:
+        return _execute(checks, connect, limit)
+    except Exception as failure:
+        error = _execution_error(failure, limit)
+    # Keep the private exception and loaded SQL out of the public traceback.
+    del checks, connect
+    raise error
+
+
+def _execution_error(failure, limit):
+    err = failure.error if isinstance(failure, _CheckFailure) else failure
+    if isinstance(err, UnsupportedSQLShape):
+        message = "Unsupported audit query shape. Check the configured SQL and key projection."
+        reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
+    else:
+        message = "Cannot execute checks. Verify configured sources, queries and columns."
+        reason = None
+    if isinstance(failure, _CheckFailure) and _check_specific(err):
+        return CheckError(message, failure.name, limit, reason=reason)
+    return ValueError(message)
+
+
+def _execute(checks, connect, limit):
     # SQLGlot can log the original SQL before rejecting it. Leave unrelated callers' logs alone.
     log, caller = logging.getLogger("sqlglot"), get_ident()
 
@@ -150,16 +175,5 @@ def run_checks(project, names=None, *, limit=3) -> dict:
         report = _run_checks(checks, connect, limit)
         return dict(schema_version=1, failed_checks=report["failed_checks"],
                     checks=[_summary(row) for row in report["checks"]])
-    except Exception as failure:
-        err = failure.error if isinstance(failure, _CheckFailure) else failure
-        if isinstance(err, UnsupportedSQLShape):
-            message = "Unsupported audit query shape. Check the configured SQL and key projection."
-            reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
-        else:
-            message = "Cannot execute checks. Verify configured sources, queries and columns."
-            reason = None
-        if isinstance(failure, _CheckFailure) and _check_specific(err):
-            raise CheckError(message, failure.name, limit, reason=reason) from None
-        raise ValueError(message) from None
     finally:
         log.removeFilter(other_thread)
