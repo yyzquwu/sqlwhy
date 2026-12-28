@@ -49,9 +49,9 @@ def test_native_order_and_exact_replay(con, kind, values):
     ("DATE", ["2024-02-29 12:00:00", datetime(2024, 2, 29, 0, 0, 1),
               "2024-02-29T00:00:00.0000001", "2024/2/29 0:0:0 UTC", "2024-02-29+00",
               "2024-02-29T00:00:00Z", datetime(2024, 2, 29, tzinfo=timezone.utc)]),
-    ("TIMESTAMP", ["2024-02-29T12:34:56.1234561"]),
-    ("TIMETZ", ["12:34:00+0530:15"]),
-    ("TIMESTAMPTZ", ["2024-02-29 12:34:00+0530:15"]),
+    ("DATE", ["2024-02-29١", "2024-02-29 00:00:00.000000.1"]),
+    ("TIMESTAMP", ["2024-02-29T12:34:56.1234561", "2024-02-29 00:00:00.١",
+                   "2024-02-29 00:00:00.123456.1", "2024-02-29 00:00:00.1+01:00:00.0000001"]),
 ])
 def test_lossy_target(con, kind, bad):
     con.execute(f"CREATE TABLE t(k {kind})")
@@ -67,7 +67,7 @@ def test_lossy_target(con, kind, bad):
     ("TIMESTAMP", ["2024-02-29 24:00", "epoch", "2024-02-29 12:00:00 UTC",
                    "2024-02-29 00:00:00.0000000", date(2024, 2, 29)]),
     ("TIME", ["12:34:5", " 12:34:56 "]),
-    ("TIMETZ", ["12:34:00", time(12, 34), "12:34:00+05:30:15"]),
+    ("TIMETZ", ["12:34:00", time(12, 34), "12:34:00+05:30:15", "12:34:00+0530:15"]),
     ("TIMESTAMPTZ", ["2024-02-29 12:00:00 Europe/Berlin", "2024-02-29 12:00:00 UTC",
                      "2024-02-29 12:00:00", datetime(2024, 2, 29, 12)]),
 ])
@@ -99,15 +99,14 @@ def test_other_precisions_and_zones_are_trace_only(con, kind):
     ("TIME", "12:34:56.123456", "12:34:56.1234561"),
     ("TIME_NS", "12:34:56.123456789", "12:34:56.1234567891"),
 ])
-def test_exact_temporal_lookup(con, kind, exact, lossy):
+def test_other_temporal_keys_use_duckdb_casts(con, kind, exact, lossy):
     con.execute(f"CREATE TABLE t(k {kind})")
     con.execute("INSERT INTO t VALUES (?)", [exact])
     sql = "WITH x AS (SELECT k FROM t) SELECT k FROM x"
     for zone in ("UTC", "America/New_York", "Asia/Kathmandu"):
         con.execute(f"SET TimeZone='{zone}'")
         assert trace_row(con, sql, "k", exact)["output_rows"] == 1
-        with pytest.raises(ValueError, match="exactly"):
-            trace_row(con, sql, "k", lossy)
+        assert trace_row(con, sql, "k", lossy)["output_rows"] == 1
 
 
 def test_ns_lower_edge(con):
@@ -155,8 +154,6 @@ def test_calendar_subclasses(con):
     assert trace_row(con, sql, "k", Stamp(2024, 2, 29, 12, 34, 56, 1))["output_rows"] == 1
     with pytest.raises(ValueError, match="exactly"):
         trace_row(con, sql, "k", Nanos(2024, 2, 29, 12, 34, 56, 1))
-    con.execute("CREATE TABLE ns AS SELECT timestamp_ns '2024-02-29 12:34:56.000001001' k")
-    assert trace_row(con, "SELECT k FROM ns", "k", Nanos(2024, 2, 29, 12, 34, 56, 1))["output_rows"] == 1
 
 
 def test_cli_and_agent(tmp_path, capsys):

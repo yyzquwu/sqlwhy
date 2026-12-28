@@ -245,42 +245,31 @@ def _where_stage(plan: Query, joined: int, stats: list) -> dict:
     }
 
 
-_TEMPORAL_PRECISION = {
-    "date": 0, "timestamp_s": 0, "timestamp_ms": 3, "timestamp": 6, "timestamp_ns": 9,
-    "time": 6, "time_ns": 9, "time with time zone": 6, "timestamp with time zone": 6,
-}
-
-
 @dataclass(frozen=True, slots=True)
 class _FirstDay:
     micros: int
 
 
 def _temporal_parameter(connection, key_type, value):
-    """Leave parsing and zone resolution to DuckDB. Check digits before it truncates them."""
-    target = value.object if isinstance(value, duckdb.Value) else value
-    text = target.isoformat() if isinstance(target, (date, time)) else target
+    """Check for lost fields before DuckDB parses a DATE or microsecond TIMESTAMP."""
+    text = value.isoformat() if isinstance(value, date) else value
     if not isinstance(text, str):
         return value
 
     error = f"Trace target cannot be represented exactly as {key_type}."
-    kind = key_type.id
-    fraction = re.search(r":\d+\.(\d+)", text)
-    if fraction and fraction[1][_TEMPORAL_PRECISION[kind]:].strip("0"):
+    if any(ch.isdigit() and not ch.isascii() for ch in text):
         raise ValueError(error)
-    # TIMETZ silently discards seconds after a compact HHMM offset.
-    if re.search(r"[+-]\d{4}:\d*[1-9]", text):
-        raise ValueError(error)
-    if kind == "date":
+    for fraction in re.findall(r"\.([0-9.]*)", text):
+        if "." in fraction or fraction[6:].strip("0"):
+            raise ValueError(error)
+    if key_type.id == "date":
         # DATE ignores the suffix after year, month and day, even a zone.
         parts = re.split(r"\d+", text, maxsplit=3)
         suffix = parts[-1].strip().upper().removeprefix("(BC)")
         if len(parts) == 4 and re.search(r"[^0T:.\s]", suffix):
             raise ValueError(error)
-    if kind.endswith("_ns") and isinstance(target, (date, time)) and fraction and fraction[1][6:].strip("0"):
-        # DuckDB binds Python datetime and time subclasses at microsecond precision.
-        return text
-    if kind == "timestamp" and re.fullmatch(r"-290308-12-21T\d\d:\d\d:\d\d(?:\.\d{6})?", text):
+        return value
+    if re.fullmatch(r"-290308-12-21T\d\d:\d\d:\d\d(?:\.\d{6})?", text):
         # Only sqlwhy's ISO spelling on the first partial day needs integer
         # binding: DuckDB's timestamp parser overflows at midnight.
         day, clock = text.split("T")
@@ -293,7 +282,7 @@ def _temporal_parameter(connection, key_type, value):
 
 def _key_parameter(connection, key_type, value):
     """Reject loss of precision before casting a trace target to the key type."""
-    if key_type.id in _TEMPORAL_PRECISION:
+    if key_type.id in ("date", "timestamp"):
         return _temporal_parameter(connection, key_type, value)
     if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
         return value
