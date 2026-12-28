@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sqlwhy"
-version = "1.0.1"
+version = "1.1.0"
 description = "Find the join or filter that lost or duplicated a row in DuckDB, and compare report outputs by key."
 keywords = ["duckdb", "sql", "data-quality", "analytics-engineering"]
 readme = "README.md"

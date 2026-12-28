@@ -24,7 +24,7 @@ Order 41 has two settled payments. Order 42 has no payment, so its status is SQL
 
 ![Terminal demo of sqlwhy finding a duplicated order and a missing order, then passing the repaired report](https://raw.githubusercontent.com/yyzquwu/sqlwhy/v1.0.1/docs/audit.gif)
 
-[Broken SQL](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/cte_broken.sql) · [Repaired SQL](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/cte_report.sql) · [CLI, suite format and Python API contracts](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/docs/contracts.md)
+[Broken SQL](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/cte_broken.sql) · [Repaired SQL](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/cte_report.sql) · [CLI, suite format and Python API contracts](https://github.com/yyzquwu/sqlwhy/blob/v1.1.0/docs/contracts.md)
 
 ## Install
 
@@ -39,12 +39,12 @@ The package pins DuckDB to `>=1.5.6,<1.6`. If your application runs a different 
 
 ## Check an agent's SQL change
 
-Give an agent a [suite of named checks](examples/audit/agent.toml). It can list expectations and run all or selected checks on one read-only snapshot. The host chooses the project. Calls cannot supply SQL, database paths or table paths.
+Give an agent a [suite of named checks](https://github.com/yyzquwu/sqlwhy/blob/v1.1.0/examples/audit/agent.toml). It can list expectations and run all or selected checks on one read-only snapshot. The host chooses the project. Calls cannot supply SQL, database paths or table paths.
 
-From this checkout, run the broken and repaired reports together.
+Install from PyPI. These commands use the repository’s example files. For your own checks, substitute your TOML path.
 
 ```sh
-python -m pip install .
+python -m pip install sqlwhy==1.1.0
 sqlwhy-agent --describe
 echo '{}' | sqlwhy-agent --project examples/audit/agent.toml --call list_checks
 echo '{"names":["before","after"],"limit":2}' | sqlwhy-agent --project examples/audit/agent.toml --call run_checks
@@ -56,12 +56,16 @@ If one check cannot run, the agent returns an error without partial results. A m
 
 The JSON command puts these arguments in `retry` on stderr. MCP includes them in the error text. In Python, catch `sqlwhy.agent.CheckError` as `err` and call `run_checks(project, **err.retry)`. Project, connection and resource errors omit the retry arguments.
 
-For unsupported audit queries, Python exposes `err.reason` and JSON includes `reason` alongside `retry` (for example, `expression` for unsupported scalar expressions). The [reason code](docs/contracts.md#agent-errors) describes an audit limit, not a defect in the report, and MCP suggests a user-configured diff of saved outputs alongside the code.
+For unsupported audit queries, Python exposes `err.reason` and JSON includes `reason` alongside `retry` (for example, `expression` for unsupported scalar expressions). The [reason code](https://github.com/yyzquwu/sqlwhy/blob/v1.1.0/docs/contracts.md#agent-errors) describes an audit limit, not a defect in the report, and MCP suggests a user-configured diff of saved outputs alongside the code.
 
-For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) client, install `python -m pip install ".[mcp]"` from this checkout. Set the executable and project paths in the client's stdio configuration.
+For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) client, use `uvx` and set the absolute project path in the stdio configuration.
+
+```sh
+uvx --python 3.12 --from 'sqlwhy[mcp]==1.1.0' sqlwhy-agent --project /absolute/path/to/sqlwhy.toml --mcp
+```
 
 ```json
-{"mcpServers":{"sqlwhy":{"command":"sqlwhy-agent","args":["--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
+{"mcpServers":{"sqlwhy":{"command":"uvx","args":["--python","3.12","--from","sqlwhy[mcp]==1.1.0","sqlwhy-agent","--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
 ```
 
 - Choose a trusted suite and inputs. Each call reads the configuration again. Discovery reads only TOML. Running a selection loads the configured data sources together and reads SQL only for selected audits. Use non-sensitive check names, which are returned alongside counts. Keys, values, SQL text and filenames stay out of results.
@@ -128,7 +132,7 @@ Keep recurring audits and diffs in one TOML file. Choose a DuckDB `database` or 
   run: sqlwhy check examples/audit/sqlwhy.toml --markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
-[Runnable suite](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/sqlwhy.toml) · [CI workflow](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/.github/workflows/test.yml) · [audit benchmark](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/benchmarks/README.md)
+[Runnable suite](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/sqlwhy.toml) · [CI workflow](https://github.com/yyzquwu/sqlwhy/blob/v1.1.0/.github/workflows/test.yml) · [audit benchmark](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/benchmarks/README.md)
 
 | Exit | Meaning |
 | ---: | --- |
@@ -145,7 +149,7 @@ import duckdb
 from sqlwhy import audit_rows, trace_row
 
 with duckdb.connect("warehouse.duckdb", read_only=True) as con:
-    sql = Path("report.sql").read_text()
+    sql = Path("report.sql").read_bytes().decode("utf-8-sig")
     con.execute("BEGIN TRANSACTION READ ONLY")
     audit = audit_rows(con, sql, "orders.id", expected_rows=1, limit=3)
     print(audit["violation_count"])
