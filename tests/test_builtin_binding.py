@@ -43,6 +43,20 @@ def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
                     audit_rows(con, guarded, "k", 1),
                     diff_rows(con, "nums", "nums", "k"),
                 ))
+            for kind, target in (("DATE", "-0001-02-28"), ("TIMESTAMP", "-290308-12-21T19:59:05.224192")):
+                con.execute(f"CREATE OR REPLACE TABLE events(k {kind})")
+                if kind == "TIMESTAMP":
+                    con.execute("INSERT INTO events VALUES (system.main.make_timestamp(-9223372036854775808))")
+                else:
+                    con.execute("INSERT INTO events VALUES (?)", [target])
+                con.execute("INSERT INTO events VALUES ('2024-02-29'), (NULL)")
+                con.execute("CREATE OR REPLACE VIEW missing AS SELECT k FROM events WHERE false")
+                filtered = "SELECT k FROM events WHERE k IS NULL"
+                typed.extend((
+                    trace_row(con, filtered, "k", target),
+                    audit_rows(con, filtered, "k", 1),
+                    diff_rows(con, "events", "missing", "k", value="k"),
+                ))
             return (
                 *typed,
                 trace_flat_counts(demo),

@@ -76,6 +76,7 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.0.0' sqlwhy-agent --project /absolute/p
 {"mcpServers":{"sqlwhy":{"command":"uvx","args":["--python","3.12","--from","sqlwhy[mcp]==2.0.0","sqlwhy-agent","--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
 ```
 
+- Each run loads all configured data sources, even when you select only some checks.
 - Use up to 32 checks with names up to 128 characters. Set `limit` to 0–5 examples per check (default 3). Each example shows up to eight stage changes. Totals cover all keys.
 - `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. Check-specific errors include `retry` arguments. Unsupported audits include a [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/docs/contracts.md#agent-errors). MCP reports these in the error text.
 - Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. After fixing a failed check, retry with `run_checks(project, **err.retry)`.
@@ -115,6 +116,7 @@ The second command passes. Substitute `examples/payments_fanout.csv` for the pay
 
 - `--trace` accepts an unqualified key, the left table alias or an unambiguous base table name. Bare `NULL` means SQL NULL. Leading zeros in `0042` survive for text IDs.
 - Integer and DECIMAL keys require an exactly representable target. For example, `--trace id=1.1` on an INTEGER key exits 2. FLOAT and DOUBLE keys still use DuckDB’s nearest-value comparison.
+- In the unreleased checkout, DATE and plain TIMESTAMP trace targets must be exact for strings and Python `date` and `datetime` values. Other temporal key types use DuckDB conversion and can round targets.
 - `--expect` checks `present`, `removed` or `source_absent`. Combine `--expect removed --expect-rows 0` to require that the ID existed in the source and disappeared.
 - A filter normally reports TRUE, FALSE and UNKNOWN counts with example inputs. When a guarded cast could fail if evaluated separately, sqlwhy uses DuckDB's native counts and marks discarded rows `UNCLASSIFIED`. The unavailable JSON breakdown is `null` and samples are omitted.
 - On the development branch, trace stage errors omit values even when an ordered report or audit totals succeed, because a step can read other rows in isolation. Check that the target fits the key type or run the step separately. If the report runs, use `sqlwhy audit --limit 0` for totals. Errors while opening or parsing an input file can quote lines from that file.
@@ -168,13 +170,15 @@ with duckdb.connect("warehouse.duckdb", read_only=True) as con:
     con.commit()
 ```
 
+For a DECIMAL key, `trace_row` interprets a Python `float` target using its shortest decimal text. Integral floats retain their exact integer value. Use a string or `Decimal` for exact control.
+
 The caller owns the connection and transaction. The CLI opens `--db` read-only or imports each `--table` into memory. DuckDB infers CSV types. Parquet keeps its stored types.
 
 ## Scope
 
 Audit and trace support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add one INNER or LEFT equijoin and a row-level WHERE. Stages follow logical SQL order. Compound filters are explained as a whole.
 
-- Supported keys include booleans, fixed-width integers, decimals, floating-point values, text, blobs and UUIDs. Temporal and nested keys are unsupported.
+- Audit keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs and UUIDs. The unreleased checkout adds DATE and plain microsecond TIMESTAMP to that list. The pinned 2.0.0 release supports temporal lookups in trace only. Nested audit and diff keys remain unsupported. See the [checkout contracts](docs/contracts.md#python).
 - **Unreleased change since 2.0.0.** Audit, trace and suite checks accept `ORDER BY` in the final SELECT or a CTE. Sort by columns, output aliases, one-based positions or `ALL`, with optional `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Explicit sort expressions such as `CAST(...)` and `COLLATE` remain unsupported.
 - Branches, grouping, window functions, QUALIFY, DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
 - The trace measures row survival before projection. Unordered traces skip conversion errors in the SELECT list. With ordering, a standalone trace first evaluates the full report because a sort key can depend on a computed output. DuckDB may push a later filter ahead of an earlier cast, so a CTE can fail in isolation even when the full query succeeds. Try `audit --limit 0` for native totals alone.

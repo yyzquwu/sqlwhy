@@ -3,7 +3,7 @@
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Context, Decimal, InvalidOperation
 
 import duckdb
@@ -58,6 +58,24 @@ def _columns(connection, relation, prefix=""):
     return tuple(col[0] for col in connection.execute(f"DESCRIBE {prefix}SELECT * FROM {relation}").fetchall())
 
 
+def _temporal_sql(col, kind):
+    """Format before Python can conflate infinities with finite extrema."""
+    day = f"CAST({col} AS DATE)"
+    iso = (f"CASE WHEN system.main.year({day}) < 0 THEN system.main.printf('-%04d%s', "
+           f"system.main.abs(system.main.year({day})), system.main.strftime({day}, '-%m-%d')) "
+           f"ELSE system.main.strftime({day}, '%Y-%m-%d') END")
+    if kind == "date":
+        return iso
+    # The first partial day overflows DuckDB's timestamp formatter. Format
+    # the date and clock independently, including all six fractional digits.
+    clock = f"CAST({col} AS TIME)"
+    fraction = f"system.main.mod(system.main.microsecond({clock}), 1000000)"
+    return (f"CASE WHEN system.main.isfinite({col}) THEN system.main.printf('%sT%s%s', ({iso}), "
+            f"system.main.left(CAST({clock} AS VARCHAR), 8), "
+            f"CASE WHEN {fraction} = 0 THEN '' ELSE system.main.printf('.%06d', {fraction}) END) "
+            f"ELSE CAST({col} AS VARCHAR) END")
+
+
 def _sample_columns(connection, plan, prefix):
     if not plan.where_columns:
         return [], {}
@@ -71,9 +89,12 @@ def _sample_columns(connection, plan, prefix):
     if any(re.search(r"\bUNION\(", kind) for kind in bound_types.values()):
         return [], bound_types
     samples = []
-    for col, kind in types.items():
+    for i, kind in enumerate(types.values()):
+        col = f"input{i}"
         projected = _sample_type(kind)
-        if kind.id in ("time_ns", "timestamp_ns"):
+        if kind.id in ("date", "timestamp"):
+            samples.append(_temporal_sql(col, kind.id))
+        elif kind.id in ("time_ns", "timestamp_ns"):
             samples.append(f"system.main.replace(CAST({col} AS VARCHAR), ' ', 'T')")
         elif projected != kind:
             samples.append(f"CAST({col} AS {projected})")
@@ -99,12 +120,12 @@ def _sample_type(kind):
 
 
 def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key=False, text_inputs=(),
-          prefix="", relations=()) -> tuple[str, int]:
+          prefix="", relations=(), parameter="?") -> tuple[str, int]:
     """Build a single read statement for counts and evidence from one snapshot."""
     rows = _cte_name("rows", plan, relations)
     ctes, stats = [], []
-    predicate = "IS NULL" if null_key else f"IS NOT DISTINCT FROM system.main.cast_to_type(?, {key})"
-    key_filter = f"WHERE {key} {predicate}"
+    target = f"system.main.cast_to_type({parameter}, {key})"
+    key_filter = f"WHERE {key} IS NULL" if null_key else f"WHERE {key} IS NOT DISTINCT FROM {target}"
     args = 1
     if plan.join_sql:
         source = _cte_name("source", plan, relations)
@@ -126,7 +147,7 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
     elif plan.where_sql:
         inputs = [f"input{i}" for i in range(len(columns))]
         outcome = f"CAST(({plan.where_sql}\n) AS BOOLEAN)"
-        select = ", ".join([outcome, *columns])
+        select = ", ".join([outcome, *plan.where_columns]) if inputs else outcome
         fields = f"({', '.join(['outcome', *inputs])})"
         tests = ("TRUE", "FALSE", "NULL")
         stats.extend(f"system.main.count(*) FILTER (WHERE outcome IS {test})" for test in tests)
@@ -135,10 +156,11 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
             terms = [f"{col} ASC NULLS FIRST" for col in inputs]
             terms.extend(f"system.main.encode(input{i}) ASC NULLS FIRST" for i in text_inputs)
             order = ", ".join(terms)
-            # A bare table alias would bind an implicit, shadowable struct_pack.
-            sample = f"system.main.struct_pack({', '.join(inputs)})"
+            # Keep native ordering through LIMIT, then format the selected inputs.
+            sample = ", ".join(f"{name} := {expr}" for name, expr in zip(inputs, columns, strict=True))
             stats.extend(
-                f"(SELECT system.main.list({sample} ORDER BY {order}) FROM (SELECT {', '.join(inputs)} FROM {rows}"
+                f"(SELECT system.main.list(system.main.struct_pack({sample}) ORDER BY {order})"
+                f" FROM (SELECT {', '.join(inputs)} FROM {rows}"
                 f" WHERE outcome IS {test} ORDER BY {order} LIMIT {_SAMPLE_LIMIT}) AS sample)"
                 for test in tests
             )
@@ -224,8 +246,58 @@ def _where_stage(plan: Query, joined: int, stats: list) -> dict:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _FirstDay:
+    micros: int
+
+
+def _bind_value(parameter):
+    return parameter.micros if isinstance(parameter, _FirstDay) else parameter
+
+
+def _temporal_parameter(key_type, value):
+    """Check for lost fields before DuckDB parses a DATE or microsecond TIMESTAMP."""
+    text = value.isoformat() if isinstance(value, date) else value
+    if not isinstance(text, str):
+        return value
+
+    error = f"Trace target cannot be represented exactly as {key_type}."
+    if any(ch.isdigit() and not ch.isascii() for ch in text):
+        raise ValueError(error)
+    for fraction in re.findall(r"\.([0-9.]*)", text):
+        if "." in fraction or fraction[6:].strip("0"):
+            raise ValueError(error)
+    # DuckDB can bind a pandas timestamp's underlying placeholder year.
+    if isinstance(value, date) and (value.year < 1 or value.year > 9999):
+        if isinstance(value, datetime) and value.utcoffset() is not None:
+            raise ValueError(error)
+        value = text
+    if key_type.id == "date":
+        # DATE ignores the suffix after year, month and day, even a zone.
+        parts = re.split(r"\d+", text, maxsplit=3)
+        suffix = parts[-1].strip().upper().removeprefix("(BC)")
+        if len(parts) == 4 and re.search(r"[^0T:.\s]", suffix):
+            raise ValueError(error)
+        return value
+    if re.fullmatch(r"-290308-12-21T\d\d:\d\d:\d\d(?:\.\d{6})?", text):
+        # Only sqlwhy's ISO spelling on the first partial day needs integer
+        # binding: DuckDB's timestamp parser overflows at midnight.
+        try:
+            clock = time.fromisoformat(text.split("T")[1])
+        except ValueError:
+            raise ValueError(error) from None
+        seconds = clock.hour * 3600 + clock.minute * 60 + clock.second
+        micros = (-106_751_992 * 86_400 + seconds) * 1_000_000 + clock.microsecond
+        if micros < -(2**63) or micros == -(2**63) + 1:  # -infinity
+            raise ValueError(error)
+        return _FirstDay(micros)
+    return value
+
+
 def _key_parameter(connection, key_type, value):
-    """Reject rounding onto another fixed-point or integer source key."""
+    """Reject loss of precision before casting a trace target to the key type."""
+    if key_type.id in ("date", "timestamp"):
+        return _temporal_parameter(key_type, value)
     if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
         return value
     target = value.object if isinstance(value, duckdb.Value) else value
@@ -287,10 +359,12 @@ def _trace_query(connection, statement, params, plan, label="", *, bind_only=Fal
 
 def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label=""):
     columns, native_only, text_inputs, sample_inputs = prepared
+    parameter = "system.main.make_timestamp(?)" if isinstance(value, _FirstDay) else "?"
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
-                            text_inputs=text_inputs, prefix=prefix, relations=relations)
-    stats = _trace_query(connection, statement, [value] * args, plan, label)
+                            text_inputs=text_inputs, prefix=prefix, relations=relations,
+                            parameter=parameter)
+    stats = _trace_query(connection, statement, [_bind_value(value)] * args, plan, label)
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -324,7 +398,7 @@ def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False)
     parameter = _key_parameter(connection, key_type, value)
     if standalone and plan.order_start is not None:
         connection.execute(f"DESCRIBE {plan.statement_sql}")
-        _trace_query(connection, "SELECT ?", [parameter], plan, bind_only=True)
+        _trace_query(connection, "SELECT ?", [_bind_value(parameter)], plan, bind_only=True)
         _evaluate_ordered_report(connection, plan.statement_sql)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
@@ -394,7 +468,8 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     if standalone and chain.ordered_sql is not None:
         # Match the first stage's parameter error before reading any report rows.
         first, _ = chain.steps[0]
-        _trace_query(connection, "SELECT ?", [parameter], first.query, f"{_label(first.name)}: ", bind_only=True)
+        _trace_query(connection, "SELECT ?", [_bind_value(parameter)], first.query,
+                     f"{_label(first.name)}: ", bind_only=True)
         _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):

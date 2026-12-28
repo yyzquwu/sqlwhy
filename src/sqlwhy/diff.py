@@ -2,7 +2,7 @@
 import re
 
 from .audit import _BIGINT_MAX, _KEY_TYPES
-from .engine import _ID, _json, _quote, _unquote
+from .engine import _ID, _json, _quote, _temporal_sql, _unquote
 from .query import _FOLD
 
 
@@ -25,6 +25,12 @@ def _column(columns, name, role):
     raise ValueError(f"Unknown {role} {name!r}.")
 
 
+def _display(col, kind):
+    if kind.id in ("date", "timestamp"):
+        return _temporal_sql(col, kind.id)
+    return f"system.main.decode({col})" if kind.id == "varchar" else col
+
+
 def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, value=None, limit=5) -> dict:
     """Compare counts and optionally the multiset of values in one column per key."""
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
@@ -40,7 +46,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     # Avoid shadowing a supplied table when it appears inside the generated CTE.
     while _quote(counts) in (left.lower(), right.lower()):
         counts += "_"
-    display = "system.main.decode(k)" if lt.id == "varchar" else "k"
+    display = _display("k", lt)
     left_cols, right_cols = f"{lk} AS k", rk
     group = "k"
     extra = ""
@@ -61,7 +67,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     changed = "b <> a"
     values_only = "false"
     if value is not None:
-        v = "system.main.decode(v)" if lvt.id == "varchar" else "v"
+        v = _display("v", lvt)
         record = f"system.main.struct_pack(value := {v}, before_rows := b, after_rows := a)"
         witness = f"system.main.first({record} ORDER BY v ASC NULLS FIRST)"
         grouped = f"""SELECT k, system.main.sum(b) AS b, system.main.sum(a) AS a, system.main.bool_or(b <> a) AS different,
@@ -77,10 +83,10 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
                system.main.count(*) FILTER (WHERE b = 0), system.main.count(*) FILTER (WHERE a = 0),
                system.main.count(*) FILTER (WHERE b > 0 AND a > b), system.main.count(*) FILTER (WHERE a > 0 AND a < b),
                system.main.count(*) FILTER (WHERE {values_only}),
-               (SELECT system.main.list(example ORDER BY k ASC NULLS FIRST)
-                FROM (SELECT k, system.main.struct_pack(
-                          key := {display}, before_rows := b, after_rows := a{extra}) AS example
-                      FROM {counts} WHERE {changed} ORDER BY k ASC NULLS FIRST LIMIT ?) AS samples)
+               (SELECT system.main.list(
+                    system.main.struct_pack(key := {display}, before_rows := b, after_rows := a{extra})
+                    ORDER BY k ASC NULLS FIRST)
+                FROM (SELECT * FROM {counts} WHERE {changed} ORDER BY k ASC NULLS FIRST LIMIT ?))
         FROM {counts}
     """, [min(limit, _BIGINT_MAX)]).fetchone()
     b, a, added, removed, increased, decreased, modified, examples = result
