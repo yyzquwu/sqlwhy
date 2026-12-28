@@ -18,11 +18,28 @@ _AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "violati
 _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
          "decreased_keys", "modified_keys", "changed_keys")
 
+_SHAPE_HINTS = {
+    "distinct": "Remove DISTINCT.",
+    "group_by": "Remove GROUP BY.",
+    "set_operation": "Use a single SELECT.",
+    "multiple_joins": "Use one join per step.",
+    "join_type": "Use an INNER or LEFT JOIN.",
+    "join_condition": "Use ON with column equalities.",
+    "window_function": "Remove the window function.",
+    "aggregate": "Remove the aggregate.",
+    "function": "Remove the function call.",
+    "key_projection": "Project the source key directly with a unique name.",
+    "cte": "Use a linear chain of plain CTEs.",
+    "source": "Use a plain table source.",
+    "other": "Simplify the query to a plain SELECT.",
+}
+
 
 class CheckError(ValueError):
     """A configured check could not run. Retry with run_checks(project, **error.retry)."""
 
-    def __init__(self, message, name, limit):
+    def __init__(self, message, name, limit, *, reason=None):
+        self.reason = reason
         self.retry = {"names": [name], "limit": limit}
         super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
 
@@ -134,11 +151,14 @@ def run_checks(project, names=None, *, limit=3) -> dict:
                     checks=[_summary(row) for row in report["checks"]])
     except Exception as failure:
         err = failure.error if isinstance(failure, _CheckFailure) else failure
-        message = ("Unsupported audit query shape. Check the configured SQL and key projection."
-                   if isinstance(err, UnsupportedSQLShape) else
-                   "Cannot execute checks. Verify configured sources, queries and columns.")
+        if isinstance(err, UnsupportedSQLShape):
+            message = "Unsupported audit query shape. Check the configured SQL and key projection."
+            reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
+        else:
+            message = "Cannot execute checks. Verify configured sources, queries and columns."
+            reason = None
         if isinstance(failure, _CheckFailure) and _check_specific(err):
-            raise CheckError(message, failure.name, limit) from None
+            raise CheckError(message, failure.name, limit, reason=reason) from None
         raise ValueError(message) from None
     finally:
         log.removeFilter(other_thread)

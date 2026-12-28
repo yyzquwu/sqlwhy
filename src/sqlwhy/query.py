@@ -28,6 +28,16 @@ _CAST_TYPES = {
 class UnsupportedSQLShape(ValueError):
     """The query is outside the SQL shapes that sqlwhy can trace or audit."""
 
+    def __init__(self, message, *, reason="other"):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _with_context(err, message):
+    if isinstance(err, UnsupportedSQLShape):
+        return UnsupportedSQLShape(message, reason=err.reason)
+    return ValueError(message)
+
 
 @dataclass(frozen=True, slots=True)
 class Query:
@@ -65,10 +75,11 @@ def _table(node, clause, tokens):
                for p in node.parts)
         or _extra(node, {"this", "db", "catalog", "alias"})
     ):
-        raise UnsupportedSQLShape(f"{clause} must name a table without derived sources, readers or table modifiers")
+        raise UnsupportedSQLShape(f"{clause} must name a table without derived sources, readers or table modifiers",
+                                  reason="source")
     alias = node.args.get("alias")
     if alias and (not isinstance(alias.this, exp.Identifier) or _extra(alias, {"this"})):
-        raise UnsupportedSQLShape(f"{clause} does not support column aliases on a table")
+        raise UnsupportedSQLShape(f"{clause} does not support column aliases on a table", reason="source")
     return node
 
 
@@ -88,13 +99,13 @@ def _scalar(expr, clause, sql):
         if type(node) in _SCALARS:
             continue
         if isinstance(node, exp.AggFunc):
-            raise UnsupportedSQLShape(f"{clause} does not support aggregate functions")
+            raise UnsupportedSQLShape(f"{clause} does not support aggregate functions", reason="aggregate")
         if isinstance(node, exp.Window):
-            raise UnsupportedSQLShape(f"{clause} does not support window functions")
+            raise UnsupportedSQLShape(f"{clause} does not support window functions", reason="window_function")
         if isinstance(node, exp.Func):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
-            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function")
+            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason="function")
         raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions")
 
 
@@ -112,7 +123,8 @@ def _check_on(node):
     elif not isinstance(node, exp.EQ) or not all(
         _column(_unparen(op)) for op in (node.this, node.expression)
     ):
-        raise UnsupportedSQLShape("JOIN ON must compare two columns for equality, with optional AND conditions")
+        raise UnsupportedSQLShape("JOIN ON must compare two columns for equality, with optional AND conditions",
+                                  reason="join_condition")
 
 
 def parse_query(sql: str, *, connection=None, prefix="") -> Query:
@@ -130,9 +142,9 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
         raise ValueError(f"Invalid DuckDB SQL: {e}") from e
 
     if isinstance(stmt, exp.SetOperation):
-        raise UnsupportedSQLShape("SELECT set operations are unsupported")
+        raise UnsupportedSQLShape("SELECT set operations are unsupported", reason="set_operation")
     if isinstance(stmt, exp.Select) and stmt.args.get("with_"):
-        raise UnsupportedSQLShape("SELECT WITH clauses are unsupported")
+        raise UnsupportedSQLShape("SELECT WITH clauses are unsupported", reason="cte")
     if not isinstance(stmt, exp.Select):
         error_type = UnsupportedSQLShape if isinstance(stmt, (exp.Query, exp.Values)) else ValueError
         raise error_type("Expected a plain SELECT statement")
@@ -140,32 +152,33 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
         raise UnsupportedSQLShape("Expected a plain SELECT statement")
     extra = _extra(stmt, {"from_", "joins", "expressions", "where"})
     if extra:
-        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported")
+        reason = {"DISTINCT": "distinct", "GROUP": "group_by"}.get(extra, "other")
+        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason)
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
-        raise UnsupportedSQLShape("SELECT must have one base table in FROM")
+        raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")
 
     token_types = {t.start: t.token_type for t in tokens}
     base = _table(src.this, "FROM", token_types)
     joins = stmt.args.get("joins", [])
     if len(joins) > 1:
-        raise UnsupportedSQLShape("Only one JOIN is supported")
+        raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
     join = joins[0] if joins else None
     right, kind = None, None
     names = {base.alias_or_name.translate(_FOLD)}
     if join:
         if join.args.get("using"):
-            raise UnsupportedSQLShape("JOIN USING is unsupported")
+            raise UnsupportedSQLShape("JOIN USING is unsupported", reason="join_condition")
         if join.method:
-            raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported")
+            raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type")
         if _extra(join, {"this", "side", "kind", "on"}):
-            raise UnsupportedSQLShape("JOIN modifiers are unsupported")
+            raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason="join_type")
         if (join.side, join.kind) in {("", ""), ("", "INNER")}:
             kind = "inner"
         elif (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
             kind = "left"
         else:
-            raise UnsupportedSQLShape("Only INNER JOIN and LEFT JOIN are supported")
+            raise UnsupportedSQLShape("Only INNER JOIN and LEFT JOIN are supported", reason="join_type")
         right = _table(join.this, "JOIN", token_types)
         names.add(right.alias_or_name.translate(_FOLD))
         if len(names) != 2:
@@ -256,12 +269,14 @@ def _projected_keys(plan: Query, key_names, source_names, right_names, output_na
         raise ValueError("Audit could not determine the report's projected columns.")
     matches = [i for i, is_key in enumerate(origins) if is_key]
     if not matches:
-        raise UnsupportedSQLShape("Audit requires the source key to be projected directly in SELECT.")
+        raise UnsupportedSQLShape("Audit requires the source key to be projected directly in SELECT.",
+                                  reason="key_projection")
     names = [name.translate(_FOLD) for name in output_names]
     counts = Counter(names)
     unique = tuple(i for i in matches if counts[names[i]] == 1)
     if not unique:
-        raise UnsupportedSQLShape("Audit found an ambiguous projected source key. Give a direct key projection a unique name.")
+        raise UnsupportedSQLShape("Audit found an ambiguous projected source key. Give a direct key projection a unique name.",
+                                  reason="key_projection")
     return unique
 
 

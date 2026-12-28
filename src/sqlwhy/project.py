@@ -8,7 +8,7 @@ import duckdb
 from .audit import audit_rows
 from .diff import diff_rows
 from .files import TABLE_NAME, open_db, open_tables
-from .query import UnsupportedSQLShape
+from .query import _with_context
 
 
 class _CheckFailure(Exception):
@@ -120,5 +120,4 @@ def check_project(path, *, limit=5) -> dict:
         return _run_checks(*_load_project(path), limit)
     except _CheckFailure as failure:
         err = failure.error
-        error_type = UnsupportedSQLShape if isinstance(err, UnsupportedSQLShape) else ValueError
-        raise error_type(f"Check {failure.name!r}: {err}") from err
+        raise _with_context(err, f"Check {failure.name!r}: {err}") from err

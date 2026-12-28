@@ -262,3 +262,42 @@ def test_bounded_stages_and_project(tmp_path):
     example = run_checks(cfg)["checks"][0]["result"]["examples"][0]
     assert len(example["changes"]) == MAX_STAGES and example["change_count"] == n
     assert example["source_rows"] == n and example["output_rows"] == 0
+
+
+@pytest.mark.parametrize("reason, sql", [
+    ("distinct", "SELECT DISTINCT id FROM orders"),
+    ("group_by", "SELECT id, count(*) FROM orders GROUP BY id"),
+    ("set_operation", "SELECT id FROM orders UNION SELECT id FROM payments"),
+    ("multiple_joins", "SELECT * FROM orders o JOIN payments p ON o.id=p.id JOIN payments q ON o.id=q.id"),
+    ("join_type", "SELECT * FROM orders o RIGHT JOIN payments p ON o.id=p.id"),
+    ("join_condition", "SELECT * FROM orders o JOIN payments p ON o.id>p.id"),
+    ("window_function", "SELECT id, row_number() OVER () FROM orders"),
+    ("aggregate", "SELECT count(*) FROM orders"),
+    ("function", "SELECT abs(id) FROM orders"),
+    ("key_projection", "SELECT o.id, o.id FROM orders o"),
+    ("key_projection", "WITH a AS (SELECT o.id FROM orders o) SELECT id+1 FROM a"),
+    ("cte", "WITH a AS (SELECT o.id FROM orders o) SELECT id FROM orders"),
+    ("source", "SELECT * FROM (SELECT id FROM orders) o"),
+    ("other", "SELECT id FROM orders LIMIT 1"),
+])
+def test_shape_reason(tmp_path, reason, sql):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text(sql)
+    with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
+        run_checks(folder / "agent.toml", ["after"], limit=0)
+    assert failure.value.reason == reason
+    assert failure.value.retry == {"names": ["after"], "limit": 0}
+
+
+def test_unknown_shape_reason(monkeypatch):
+    from sqlwhy.query import UnsupportedSQLShape
+
+    def reject(*args, **kwargs):
+        raise UnsupportedSQLShape("private_message", reason="private_code")
+
+    monkeypatch.setattr(project, "audit_rows", reject)
+    with pytest.raises(CheckError) as failure:
+        run_checks(DEMO)
+    assert failure.value.reason == "other"
+    assert "private" not in str(failure.value)
+    assert str(UnsupportedSQLShape("legacy")) == "legacy"
