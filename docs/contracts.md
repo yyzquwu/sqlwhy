@@ -6,8 +6,8 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 
 - Rerun checks if database macros shadow built-ins such as `count` or `encode`. Generated SQL now uses DuckDB’s built-ins. Diff examples and value witnesses use ascending order even with `default_order = 'DESC'`.
 - Trace stage errors identify the stage and omit row values. Audit and suite errors from executing the full report can still include data.
-- Reports can use [ORDER BY](#report-ordering). An ordered trace runs the whole report first, so a conversion on another row can make it fail.
-- Audit and diff accept DATE and plain TIMESTAMP. Use exact [trace targets](#python). For example, supply `2024-02-29` for a DATE instead of `2024-02-29 12:00`.
+- Reports can use [ORDER BY](#report-ordering). An ordered trace runs the whole report first, so a conversion on another row can make it fail. Unsupported sort expressions can now return a specific reason code such as `expression` instead of `other`.
+- Audit and diff accept DATE and plain TIMESTAMP. Version 2.0 rounded [trace targets](#python) for DATE with a nonzero time or a zone and TIMESTAMP with nonzero digits past microseconds. These now cause CLI exit 2 or Python `ValueError`.
 
 ## Upgrading from 1.x
 

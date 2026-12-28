@@ -78,7 +78,7 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.1.0' sqlwhy-agent --project /absolute/p
 
 - Each run loads all configured data sources, even when you select only some checks.
 - Use up to 32 checks with names up to 128 characters. Set `limit` to 0–5 examples per check (default 3). Each example shows up to eight stage changes. Totals cover all keys.
-- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. Check-specific errors include `retry` arguments. Unsupported audits include a [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.1.0/docs/contracts.md#agent-errors). MCP reports these in the error text.
+- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. Check-specific errors include `retry` arguments. Unsupported SQL shapes the parser recognizes include a [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.1.0/docs/contracts.md#agent-errors). MCP reports these in the error text.
 - Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. After fixing a failed check, retry with `run_checks(project, **err.retry)`.
 
 ## Audit every key
