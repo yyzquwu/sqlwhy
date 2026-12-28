@@ -18,20 +18,21 @@ _AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "violati
 _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
          "decreased_keys", "modified_keys", "changed_keys")
 
+_DIFF_HINT = " The user can configure a diff of saved outputs."
 _SHAPE_HINTS = {
-    "distinct": "Remove DISTINCT.",
-    "group_by": "Remove GROUP BY.",
-    "set_operation": "Use a single SELECT.",
-    "multiple_joins": "Use one join per step.",
-    "join_type": "Use an INNER or LEFT JOIN.",
-    "join_condition": "Use ON with column equalities.",
-    "window_function": "Remove the window function.",
-    "aggregate": "Remove the aggregate.",
-    "function": "Remove the function call.",
-    "key_projection": "Project the source key directly with a unique name.",
-    "cte": "Use a linear chain of plain CTEs.",
-    "source": "Use a plain table source.",
-    "other": "Simplify the query to a plain SELECT.",
+    "distinct": "The audit cannot trace DISTINCT." + _DIFF_HINT,
+    "group_by": "The audit cannot trace GROUP BY." + _DIFF_HINT,
+    "set_operation": "The audit cannot trace set operations." + _DIFF_HINT,
+    "multiple_joins": "The audit cannot trace multiple joins in one step." + _DIFF_HINT,
+    "join_type": "The audit cannot trace this join type." + _DIFF_HINT,
+    "join_condition": "The audit cannot trace this join condition." + _DIFF_HINT,
+    "window_function": "The audit cannot trace window functions." + _DIFF_HINT,
+    "aggregate": "The audit cannot trace aggregates." + _DIFF_HINT,
+    "function": "The audit cannot trace this function." + _DIFF_HINT,
+    "key_projection": "The audit cannot trace the source key through this projection." + _DIFF_HINT,
+    "cte": "The audit cannot trace this CTE structure." + _DIFF_HINT,
+    "source": "The audit cannot trace this table source." + _DIFF_HINT,
+    "other": "The audit cannot trace this query shape." + _DIFF_HINT,
 }
 
 

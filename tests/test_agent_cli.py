@@ -33,6 +33,14 @@ class AgentCliTests(unittest.TestCase):
             ) SELECT * FROM marker_cte /* marker_comment */
         """)
 
+    def test_hints_describe_audit_limits_without_report_edits(self):
+        from sqlwhy.agent import _SHAPE_HINTS
+
+        for reason, hint in _SHAPE_HINTS.items():
+            with self.subTest(reason=reason):
+                self.assertRegex(hint, r"^The audit cannot trace [^.]+\. The user can configure a diff of saved outputs\.$")
+                self.assertNotRegex(hint, r"(?i)\b(remove|rewrite|replace|simplify|drop|change|edit|delete|use)\b")
+
     def test_shape_error(self):
         from sqlwhy.agent import CheckError, run_checks
 
@@ -137,7 +145,8 @@ class AgentCliTests(unittest.TestCase):
                 self.assertIsNone(shape.structuredContent)
                 self.assertNotIn("marker_", str(shape).lower())
                 message = shape.content[0].text
-                self.assertIn("Reason: function. Remove the function call.", message)
+                self.assertIn("Reason: function. The audit cannot trace this function.", message)
+                self.assertIn("The user can configure a diff of saved outputs.", message)
                 self.assertEqual(json.loads(message.split("Retry with ")[1]), {"names": ["after"], "limit": 3})
         logs.seek(0)
         output = logs.read()
