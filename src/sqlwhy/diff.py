@@ -21,7 +21,7 @@ def _column(columns, name, role):
                 raise ValueError(f"Unsupported diff {role} type {kind} for {name!r}.")
             ident = _quote(col)
             # Use a common binary order independent of either relation's text collation.
-            return (f"encode({ident})" if kind.id == "varchar" else ident), kind
+            return (f"system.main.encode({ident})" if kind.id == "varchar" else ident), kind
     raise ValueError(f"Unknown {role} {name!r}.")
 
 
@@ -40,7 +40,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     # Avoid shadowing a supplied table when it appears inside the generated CTE.
     while _quote(counts) in (left.lower(), right.lower()):
         counts += "_"
-    display = "decode(k)" if lt.id == "varchar" else "k"
+    display = "system.main.decode(k)" if lt.id == "varchar" else "k"
     left_cols, right_cols = f"{lk} AS k", rk
     group = "k"
     extra = ""
@@ -53,7 +53,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
         right_cols += f", {rv}"
         group = "k, v"
     grouped = f"""
-        SELECT {group}, count(*) FILTER (WHERE old) AS b, count(*) FILTER (WHERE NOT old) AS a
+        SELECT {group}, system.main.count(*) FILTER (WHERE old) AS b, system.main.count(*) FILTER (WHERE NOT old) AS a
         FROM (SELECT {left_cols}, true AS old FROM {left}
               UNION ALL SELECT {right_cols}, false FROM {right}) AS inputs
         GROUP BY {group}
@@ -61,29 +61,33 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     changed = "b <> a"
     values_only = "false"
     if value is not None:
-        v = "decode(v)" if lvt.id == "varchar" else "v"
-        witness = f"first(struct_pack(value := {v}, before_rows := b, after_rows := a) ORDER BY v NULLS FIRST)"
-        grouped = f"""SELECT k, sum(b) AS b, sum(a) AS a, bool_or(b <> a) AS different,
+        v = "system.main.decode(v)" if lvt.id == "varchar" else "v"
+        record = f"system.main.struct_pack(value := {v}, before_rows := b, after_rows := a)"
+        witness = f"system.main.first({record} ORDER BY v NULLS FIRST)"
+        grouped = f"""SELECT k, system.main.sum(b) AS b, system.main.sum(a) AS a, system.main.bool_or(b <> a) AS different,
                         {witness} FILTER (WHERE b > a) AS lost,
                         {witness} FILTER (WHERE a > b) AS gained
                       FROM ({grouped}) AS bins GROUP BY k"""
         changed, values_only = "different", "b = a AND different"
         extra = ", decreased_value := lost, increased_value := gained"
+    # ARRAY(SELECT ...) would introduce unqualified array_agg and list_value calls.
     result = connection.execute(f"""
         WITH {counts} AS ({grouped})
-        SELECT coalesce(sum(b), 0), coalesce(sum(a), 0),
-               count(*) FILTER (WHERE b = 0), count(*) FILTER (WHERE a = 0),
-               count(*) FILTER (WHERE b > 0 AND a > b), count(*) FILTER (WHERE a > 0 AND a < b),
-               count(*) FILTER (WHERE {values_only}),
-               ARRAY(SELECT struct_pack(key := {display}, before_rows := b, after_rows := a{extra})
-                     FROM {counts} WHERE {changed} ORDER BY k NULLS FIRST LIMIT ?)
+        SELECT coalesce(system.main.sum(b), 0), coalesce(system.main.sum(a), 0),
+               system.main.count(*) FILTER (WHERE b = 0), system.main.count(*) FILTER (WHERE a = 0),
+               system.main.count(*) FILTER (WHERE b > 0 AND a > b), system.main.count(*) FILTER (WHERE a > 0 AND a < b),
+               system.main.count(*) FILTER (WHERE {values_only}),
+               (SELECT system.main.list(example ORDER BY k NULLS FIRST)
+                FROM (SELECT k, system.main.struct_pack(
+                          key := {display}, before_rows := b, after_rows := a{extra}) AS example
+                      FROM {counts} WHERE {changed} ORDER BY k NULLS FIRST LIMIT ?) AS samples)
         FROM {counts}
     """, [min(limit, _BIGINT_MAX)]).fetchone()
     b, a, added, removed, increased, decreased, modified, examples = result
     report = {
         "before_rows": b, "after_rows": a, "added_keys": added, "removed_keys": removed,
         "increased_keys": increased, "decreased_keys": decreased,
-        "changed_keys": added + removed + increased + decreased + modified, "examples": _json(examples),
+        "changed_keys": added + removed + increased + decreased + modified, "examples": _json(examples or []),
     }
     if value is not None:
         report.update(value_column=value, modified_keys=modified)

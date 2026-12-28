@@ -1,0 +1,97 @@
+import json
+
+import duckdb
+
+from sqlwhy import audit_rows, diff_rows, trace_row
+from sqlwhy.demo import open_demo, trace_flat_counts
+from sqlwhy.files import open_tables
+
+
+def _functions(node):
+    if isinstance(node, list):
+        for child in node:
+            yield from _functions(child)
+    elif isinstance(node, dict):
+        if node.get("function_name"):
+            yield node
+        for child in node.values():
+            yield from _functions(child)
+
+
+def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
+    # Keep fixture SELECTs function-free so every parsed call belongs to sqlwhy.
+    csv = tmp_path / "a.csv"
+    parquet = tmp_path / "b.parquet"
+    csv.write_text("k,v,t\nA,x,2025-01-01\nB,y,2025-01-02\n")
+    with duckdb.connect() as con:
+        con.execute("COPY (SELECT 'A' k, 'X' v) TO ? (FORMAT PARQUET)", [str(parquet)])
+
+    def run():
+        with open_demo("flat-counts") as demo, open_tables([f"a={csv}", f"b={parquet}"]) as con:
+            con.execute("CREATE VIEW __sqlwhy_diff AS SELECT k,v,t::TIMESTAMP_NS AS ts FROM a")
+            report = """SELECT a.k FROM __sqlwhy_diff a LEFT JOIN b ON a.k = b.k
+                        WHERE a.v = 'x' AND a.ts IS NOT NULL"""
+            chain = f"WITH __sqlwhy_rows AS ({report}) SELECT k FROM __sqlwhy_rows"
+            return (
+                trace_flat_counts(demo),
+                diff_rows(con, "__sqlwhy_diff", "b", "k", value="v"),
+                diff_rows(con, "a", "b", "k"),
+                trace_row(con, report, "k", "A"),
+                trace_row(con, "SELECT k FROM a WHERE v IN ('x', 'y') AND t > '2020-01-01'", "k", "A"),
+                audit_rows(con, report, "k", 1),
+                audit_rows(con, chain, "k", 1),
+            )
+
+    calls = []
+    execute = duckdb.DuckDBPyConnection.execute
+
+    def capture(con, sql, *args, **kwargs):
+        if sql.startswith("CREATE TABLE") and " AS SELECT " in sql:
+            sql_body = sql.split(" AS ", 1)[1]
+        else:
+            sql_body = sql.strip().removeprefix("EXPLAIN ").removeprefix("DESCRIBE ")
+        if sql_body.upper().startswith(("SELECT ", "WITH ")):
+            # DuckDB exposes implicit calls too, e.g. count_star and ARRAY's array_agg.
+            tree = json.loads(execute(parser, "SELECT json_serialize_sql(?)", [sql_body]).fetchone()[0])
+            assert not tree["error"], tree
+            calls.extend(_functions(tree))
+        return execute(con, sql, *args, **kwargs)
+
+    with duckdb.connect() as parser, monkeypatch.context() as patch:
+        patch.setattr(duckdb.DuckDBPyConnection, "execute", capture)
+        baseline = run()
+
+    connect = duckdb.connect
+
+    def shadowed(*args, **kwargs):
+        con = connect(*args, **kwargs)
+        for name in sorted({call["function_name"] for call in calls}):
+            body = "TABLE SELECT false" if name.startswith("read_") else "false"
+            arity = next(len(c["children"]) for c in calls if c["function_name"] == name)
+            params = ", ".join(f"x{i}" for i in range(arity))
+            con.execute(f'CREATE MACRO "{name}"({params}) AS {body}')
+        return con
+
+    assert calls
+    monkeypatch.setattr(duckdb, "connect", shadowed)
+    assert run() == baseline
+    assert not [c["function_name"] for c in calls if (c["catalog"], c["schema"]) != ("system", "main")]
+
+
+def test_view_and_filter_keep_native_macro_resolution():
+    with duckdb.connect() as con:
+        con.execute("""
+            ATTACH ':memory:' AS other;
+            CREATE SCHEMA other.alt;
+            SET search_path = 'other.alt,main';
+            CREATE TABLE other.alt.__sqlwhy_rows AS SELECT 'A' k, 1 i;
+            CREATE MACRO other.alt.encode(x) AS 'custom';
+            CREATE MACRO other.alt."+"(x,y) AS 42;
+            CREATE TEMP MACRO cast_to_type(x,y) AS NULL;
+            CREATE VIEW other.alt.__sqlwhy_report AS
+                SELECT k, i, encode(k) v FROM __sqlwhy_rows
+        """)
+        sql = "SELECT k FROM __sqlwhy_report WHERE i + 1 = 42 AND v = 'custom'"
+        assert con.execute(sql).fetchall() == [("A",)]
+        assert trace_row(con, sql, "k", "A")["output_rows"] == 1
+        assert audit_rows(con, sql, "k", 1)["violation_count"] == 0

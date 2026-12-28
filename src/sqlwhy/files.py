@@ -48,7 +48,8 @@ def open_tables(specs):
     try:
         for name, path in tables.items():
             reader = "read_csv_auto" if path.suffix.lower() == ".csv" else "read_parquet"
-            con.execute(f'CREATE TABLE "{name}" AS SELECT * FROM {reader}(?, hive_partitioning = false)', [str(path)])
+            con.execute(f'CREATE TABLE "{name}" AS SELECT * FROM system.main.{reader}(?, hive_partitioning = false)',
+                        [str(path)])
         con.execute("SET enable_external_access = false")
         return con
     except BaseException:

@@ -73,7 +73,7 @@ def _sample_columns(connection, plan, prefix):
     for col, kind in types.items():
         projected = _sample_type(kind)
         if kind.id in ("time_ns", "timestamp_ns"):
-            samples.append(f"replace(CAST({col} AS VARCHAR), ' ', 'T')")
+            samples.append(f"system.main.replace(CAST({col} AS VARCHAR), ' ', 'T')")
         elif projected != kind:
             samples.append(f"CAST({col} AS {projected})")
         else:
@@ -102,7 +102,8 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
     """Build a single read statement for counts and evidence from one snapshot."""
     rows = _cte_name("rows", plan, relations)
     ctes, stats = [], []
-    key_filter = f"WHERE {key} IS NULL" if null_key else f"WHERE {key} IS NOT DISTINCT FROM cast_to_type(?, {key})"
+    predicate = "IS NULL" if null_key else f"IS NOT DISTINCT FROM system.main.cast_to_type(?, {key})"
+    key_filter = f"WHERE {key} {predicate}"
     args = 1
     if plan.join_sql:
         source = _cte_name("source", plan, relations)
@@ -112,14 +113,14 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
             f"{unmatched} AS (SELECT 1 FROM {plan.base_sql} ANTI JOIN {plan.right_sql}"
             f" ON {plan.on_sql}\n{key_filter})",
         ])
-        stats.extend([f"(SELECT count(*) FROM {source})", f"(SELECT count(*) FROM {unmatched})"])
+        stats.extend([f"(SELECT system.main.count(*) FROM {source})", f"(SELECT system.main.count(*) FROM {unmatched})"])
         args += 2
 
-    stats.append("count(*)")
+    stats.append("system.main.count(*)")
     select, fields = "1", ""
     join = plan.join_sql or ""
     if plan.where_sql and native_only:
-        stats.append(f"(SELECT count(*) FROM {plan.base_sql} {join}\n{key_filter} AND ({plan.where_sql}\n))")
+        stats.append(f"(SELECT system.main.count(*) FROM {plan.base_sql} {join}\n{key_filter} AND ({plan.where_sql}\n))")
         args += 1
     elif plan.where_sql:
         inputs = [f"input{i}" for i in range(len(columns))]
@@ -127,14 +128,16 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
         select = ", ".join([outcome, *columns])
         fields = f"({', '.join(['outcome', *inputs])})"
         tests = ("TRUE", "FALSE", "NULL")
-        stats.extend(f"count(*) FILTER (WHERE outcome IS {test})" for test in tests)
+        stats.extend(f"system.main.count(*) FILTER (WHERE outcome IS {test})" for test in tests)
         if inputs:
             # Preserve SQL's collation order, then resolve ties by the original UTF-8 bytes.
             terms = [f"{col} ASC NULLS FIRST" for col in inputs]
-            terms.extend(f"encode(input{i}) ASC NULLS FIRST" for i in text_inputs)
+            terms.extend(f"system.main.encode(input{i}) ASC NULLS FIRST" for i in text_inputs)
             order = ", ".join(terms)
+            # A bare table alias would bind an implicit, shadowable struct_pack.
+            sample = f"system.main.struct_pack({', '.join(inputs)})"
             stats.extend(
-                f"(SELECT list(sample ORDER BY {order}) FROM (SELECT {', '.join(inputs)} FROM {rows}"
+                f"(SELECT system.main.list({sample} ORDER BY {order}) FROM (SELECT {', '.join(inputs)} FROM {rows}"
                 f" WHERE outcome IS {test} ORDER BY {order} LIMIT {_SAMPLE_LIMIT}) AS sample)"
                 for test in tests
             )
