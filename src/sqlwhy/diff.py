@@ -2,7 +2,7 @@
 import re
 
 from .audit import _BIGINT_MAX, _KEY_TYPES
-from .engine import _ID, _json, _quote, _unquote
+from .engine import _ID, _json, _quote, _temporal_sql, _unquote
 from .query import _FOLD
 
 
@@ -25,6 +25,12 @@ def _column(columns, name, role):
     raise ValueError(f"Unknown {role} {name!r}.")
 
 
+def _display(col, kind):
+    if kind.id in ("date", "timestamp"):
+        return _temporal_sql(col, kind.id)
+    return f"decode({col})" if kind.id == "varchar" else col
+
+
 def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, value=None, limit=5) -> dict:
     """Compare counts and optionally the multiset of values in one column per key."""
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
@@ -40,7 +46,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     # Avoid shadowing a supplied table when it appears inside the generated CTE.
     while _quote(counts) in (left.lower(), right.lower()):
         counts += "_"
-    display = "decode(k)" if lt.id == "varchar" else "k"
+    display = _display("k", lt)
     left_cols, right_cols = f"{lk} AS k", rk
     group = "k"
     extra = ""
@@ -61,7 +67,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     changed = "b <> a"
     values_only = "false"
     if value is not None:
-        v = "decode(v)" if lvt.id == "varchar" else "v"
+        v = _display("v", lvt)
         witness = f"first(struct_pack(value := {v}, before_rows := b, after_rows := a) ORDER BY v NULLS FIRST)"
         grouped = f"""SELECT k, sum(b) AS b, sum(a) AS a, bool_or(b <> a) AS different,
                         {witness} FILTER (WHERE b > a) AS lost,

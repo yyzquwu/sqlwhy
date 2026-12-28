@@ -3,24 +3,26 @@
 from .chain import _label, parse_chain
 from .engine import (
     _bind_chain, _columns, _cte_name, _key_column, _prepare_chain_trace, _prepare_trace,
-    _trace, _trace_chain,
+    _temporal_sql, _trace, _trace_chain,
 )
 from .query import UnsupportedSQLShape, _FOLD, parse_query, projected_key
 
 _KEY_TYPES = {
     "boolean", "tinyint", "smallint", "integer", "bigint", "hugeint",
     "utinyint", "usmallint", "uinteger", "ubigint", "uhugeint", "decimal",
-    "float", "double", "varchar", "blob", "uuid",
+    "float", "double", "varchar", "blob", "uuid", "date", "timestamp",
 }
 _BIGINT_MAX = 2**63 - 1
 
 
-def _audit_sql(plan, key_col, index, width, text_key, statement_sql=None, relations=()):
+def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=()):
     report = _cte_name("report", plan, relations)
     counts = _cte_name("counts", plan, relations)
     totals = _cte_name("totals", plan, relations)
     columns = ", ".join(f"c{i}" for i in range(width))
-    sample = "decode(min(encode(k)) FILTER (WHERE is_source))" if text_key else "k"
+    sample = "decode(min(encode(k)) FILTER (WHERE is_source))" if kind == "varchar" else "k"
+    if kind in ("date", "timestamp"):
+        sample = _temporal_sql("k", kind)
     # The column counts force DuckDB to evaluate the original projection, including fallible casts.
     return f"""
         WITH {report}({columns}) AS MATERIALIZED (
@@ -70,7 +72,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
         key_type = chain.key_type
         if key_type.id not in _KEY_TYPES:
             raise ValueError(f"{_label(base.name)}: Audit does not support key type {key_type}.")
-        statement = _audit_sql(base.query, key_col, chain.index, chain.width, key_type.id == "varchar",
+        statement = _audit_sql(base.query, key_col, chain.index, chain.width, key_type.id,
                                steps[-1].statement_sql, chain.relations)
     else:
         plan = parse_query(sql, connection=connection)
@@ -88,7 +90,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
         if report[index][1] != str(key_type):
             raise UnsupportedSQLShape("Audit requires the projected source key to keep its original type.",
                                       reason="key_projection")
-        statement = _audit_sql(plan, key_col, index, len(report), key_type.id == "varchar")
+        statement = _audit_sql(plan, key_col, index, len(report), key_type.id)
     expected = min(expected_rows, _BIGINT_MAX + 1)
     stats = connection.execute(statement, [expected, min(limit, _BIGINT_MAX), expected]).fetchone()
     source_rows, source_keys, violation_count, matched, samples, report_rows, *_ = stats

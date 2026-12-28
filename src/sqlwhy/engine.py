@@ -3,7 +3,7 @@
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Context, Decimal, InvalidOperation
 
 import duckdb
@@ -58,6 +58,22 @@ def _columns(connection, relation, prefix=""):
     return tuple(col[0] for col in connection.execute(f"{prefix}SELECT * FROM {relation} LIMIT 0").description)
 
 
+def _temporal_sql(col, kind):
+    """Format before Python can conflate infinities with finite extrema."""
+    day = f"CAST({col} AS DATE)"
+    iso = (f"CASE WHEN year({day}) < 0 THEN printf('-%04d', -year({day})) || strftime({day}, '-%m-%d') "
+           f"ELSE strftime({day}, '%Y-%m-%d') END")
+    if kind == "date":
+        return iso
+    # The first partial day overflows DuckDB's timestamp formatter. Format
+    # the date and clock independently, including all six fractional digits.
+    clock = f"CAST({col} AS TIME)"
+    fraction = f"(microsecond({clock}) % 1000000)"
+    return (f"CASE WHEN isfinite({col}) THEN ({iso}) || 'T' || left(CAST({clock} AS VARCHAR), 8) "
+            f"|| CASE WHEN {fraction} = 0 THEN '' ELSE printf('.%06d', {fraction}) END "
+            f"ELSE CAST({col} AS VARCHAR) END")
+
+
 def _sample_columns(connection, plan, prefix):
     if not plan.where_columns:
         return [], {}
@@ -72,7 +88,9 @@ def _sample_columns(connection, plan, prefix):
     samples = []
     for col, kind in types.items():
         projected = _sample_type(kind)
-        if kind.id in ("time_ns", "timestamp_ns"):
+        if kind.id in ("date", "timestamp"):
+            samples.append(_temporal_sql(col, kind.id))
+        elif kind.id in ("time_ns", "timestamp_ns"):
             samples.append(f"replace(CAST({col} AS VARCHAR), ' ', 'T')")
         elif projected != kind:
             samples.append(f"CAST({col} AS {projected})")
@@ -98,11 +116,12 @@ def _sample_type(kind):
 
 
 def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key=False, text_inputs=(),
-          prefix="", relations=()) -> tuple[str, int]:
+          prefix="", relations=(), timestamp_us=False) -> tuple[str, int]:
     """Build a single read statement for counts and evidence from one snapshot."""
     rows = _cte_name("rows", plan, relations)
     ctes, stats = [], []
-    key_filter = f"WHERE {key} IS NULL" if null_key else f"WHERE {key} IS NOT DISTINCT FROM cast_to_type(?, {key})"
+    parameter = "make_timestamp(?)" if timestamp_us else f"cast_to_type(?, {key})"
+    key_filter = f"WHERE {key} IS NULL" if null_key else f"WHERE {key} IS NOT DISTINCT FROM {parameter}"
     args = 1
     if plan.join_sql:
         source = _cte_name("source", plan, relations)
@@ -220,7 +239,62 @@ def _where_stage(plan: Query, joined: int, stats: list) -> dict:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _Timestamp:
+    micros: int
+    text: str
+
+
+def _temporal_parameter(connection, key_type, value):
+    error = f"Trace target cannot be represented exactly as {key_type}."
+    if isinstance(value, duckdb.Value):
+        value = value.object
+    if value is None:
+        return None
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        raise ValueError(error)
+    if type(value) in (date, datetime):
+        value = value.isoformat()
+    if not isinstance(value, str):
+        raise ValueError(error)
+    if value.lower() in ("infinity", "-infinity"):
+        return value.lower()
+
+    # DuckDB accepts time suffixes on dates, offsets, 24:00 and truncated
+    # fractions. Validate the grammar first and let DuckDB check the calendar.
+    pattern = r"(-?(?:[0-9]{4}|[1-9][0-9]{4,6})-[0-9]{2}-[0-9]{2})"
+    if key_type.id == "timestamp":
+        pattern += r"(?:[T ]((?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6}0*)?))?"
+    match = re.fullmatch(pattern, value)
+    if not match or value.startswith("-0000-"):
+        raise ValueError(error)
+    day = match[1]
+    days = connection.execute("SELECT try_cast(? AS DATE) - DATE '1970-01-01'", [day]).fetchone()[0]
+    if days is None:
+        raise ValueError(error)
+    if key_type.id == "date":
+        return day
+
+    clock = time.fromisoformat(match[2] or "00:00:00")
+    seconds = ((days * 24 + clock.hour) * 60 + clock.minute) * 60 + clock.second
+    micros = seconds * 1_000_000 + clock.microsecond
+    # DuckDB reserves +/- INT64_MAX for infinity.
+    if not -(2**63) <= micros < 2**63 - 1 or micros == -(2**63 - 1):
+        raise ValueError(error)
+    return _Timestamp(micros, f"{day}T{clock.isoformat()}")
+
+
 def _key_parameter(connection, key_type, value):
+    if key_type.id in ("date", "timestamp"):
+        parameter = _temporal_parameter(connection, key_type, value)
+        return parameter, parameter.text if isinstance(parameter, _Timestamp) else parameter
+    if key_type.id in ("timestamp with time zone", "time with time zone",
+                       "timestamp_s", "timestamp_ms", "timestamp_ns"):
+        raise ValueError(f"Trace does not support key type {key_type}.")
+    return _numeric_parameter(connection, key_type, value), value
+
+
+def _numeric_parameter(connection, key_type, value):
     """Reject rounding onto another fixed-point or integer source key."""
     if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
         return value
@@ -264,7 +338,10 @@ def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relatio
     columns, native_only, text_inputs, sample_inputs = prepared
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
-                            text_inputs=text_inputs, prefix=prefix, relations=relations)
+                            text_inputs=text_inputs, prefix=prefix, relations=relations,
+                            timestamp_us=isinstance(value, _Timestamp))
+    if isinstance(value, _Timestamp):
+        value = value.micros
     stats = connection.execute(statement, [value] * args).fetchone()
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
@@ -296,7 +373,7 @@ def _trace_result(key, value, stages):
 
 def _trace(connection, plan, key, key_col, value, prepared):
     key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
-    parameter = _key_parameter(connection, key_type, value)
+    parameter, value = _key_parameter(connection, key_type, value)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
 
@@ -354,7 +431,7 @@ def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
 
 
 def _trace_chain(connection, chain, key, value, prepared):
-    parameter = _key_parameter(connection, chain.key_type, value)
+    parameter, value = _key_parameter(connection, chain.key_type, value)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         try:

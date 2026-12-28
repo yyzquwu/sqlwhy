@@ -76,6 +76,7 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.0.0' sqlwhy-agent --project /absolute/p
 {"mcpServers":{"sqlwhy":{"command":"uvx","args":["--python","3.12","--from","sqlwhy[mcp]==2.0.0","sqlwhy-agent","--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
 ```
 
+- Each run loads all configured data sources, even when you select only some checks.
 - Use up to 32 checks with names up to 128 characters. Set `limit` to 0–5 examples per check (default 3). Each example shows up to eight stage changes. Totals cover all keys.
 - `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. Check-specific errors include `retry` arguments. Unsupported audits include a [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/docs/contracts.md#agent-errors). MCP reports these in the error text.
 - Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. After fixing a failed check, retry with `run_checks(project, **err.retry)`.
@@ -167,13 +168,15 @@ with duckdb.connect("warehouse.duckdb", read_only=True) as con:
     con.commit()
 ```
 
+For a DECIMAL key, `trace_row` interprets a Python `float` target using its shortest decimal text. Integral floats retain their exact integer value. Use a string or `Decimal` for exact control.
+
 The caller owns the connection and transaction. The CLI opens `--db` read-only or imports each `--table` into memory. DuckDB infers CSV types. Parquet keeps its stored types.
 
 ## Scope
 
 Audit and trace support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add one INNER or LEFT equijoin and a row-level WHERE. Stages follow logical SQL order. Compound filters are explained as a whole.
 
-- Supported keys include booleans, fixed-width integers, decimals, floating-point values, text, blobs and UUIDs. Temporal and nested keys are unsupported.
+- Supported keys include booleans, fixed-width integers, decimals, floating-point values, text, blobs and UUIDs. The pinned 2.0.0 release excludes temporal and nested audit and diff keys. The unreleased checkout also supports DATE and plain microsecond TIMESTAMP. See the [checkout contracts](docs/contracts.md#python).
 - Branches, grouping, window functions, DISTINCT, ORDER BY, LIMIT, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
 - The trace measures row survival before projection. It skips conversion errors in the SELECT list. DuckDB may push a later filter ahead of an earlier cast, so a CTE can fail in isolation even when the full query succeeds. Try `audit --limit 0` for native totals alone.
 
