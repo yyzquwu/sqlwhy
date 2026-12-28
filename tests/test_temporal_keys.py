@@ -245,6 +245,35 @@ def test_ordered_inexact_target_preserves_transaction(con, kind, chain):
     assert con.execute("SELECT s FROM t").fetchall() == [("bad",)]
 
 
+@pytest.mark.parametrize("chain", [False, True])
+@pytest.mark.parametrize("ordered", [False, True])
+def test_first_day_target_preserves_transaction(con, chain, ordered):
+    sql = "SELECT k, s::INT n FROM t"
+    if chain:
+        sql = f"WITH events AS ({sql}) SELECT k, n FROM events"
+    if ordered:
+        sql += " ORDER BY n"
+    con.execute("CREATE TABLE t(k TIMESTAMP, s VARCHAR)")
+    con.execute("BEGIN")
+    con.execute("INSERT INTO t VALUES (make_timestamp(-9223372036854775808), 'bad')")
+    day = "-290308-12-21T"
+    for clock in ("00:00:00", "19:59:05.224191", "19:59:05.224193", "24:00:00", "99:00:00"):
+        with pytest.raises(ValueError, match="cannot be represented exactly as TIMESTAMP"):
+            trace_row(con, sql, "k", day + clock)
+    assert con.execute("SELECT s FROM t").fetchall() == [("bad",)]
+    con.execute("COMMIT")
+    con.execute("BEGIN")
+    minimum = day + "19:59:05.224192"
+    if ordered:
+        with pytest.raises(duckdb.ConversionException, match="whole ordered report"):
+            trace_row(con, sql, "k", minimum)
+    else:
+        assert trace_row(con, sql, "k", minimum)["output_rows"] == 1
+    con.execute("ROLLBACK")
+    con.execute("UPDATE t SET s = '1'")
+    assert trace_row(con, sql, "k", minimum)["output_rows"] == 1
+
+
 def test_cli_and_agent(tmp_path, capsys):
     db = tmp_path / "test.duckdb"
     with duckdb.connect(str(db)) as c:

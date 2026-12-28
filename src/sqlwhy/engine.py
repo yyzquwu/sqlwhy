@@ -254,7 +254,7 @@ def _bind_value(parameter):
     return parameter.micros if isinstance(parameter, _FirstDay) else parameter
 
 
-def _temporal_parameter(connection, key_type, value):
+def _temporal_parameter(key_type, value):
     """Check for lost fields before DuckDB parses a DATE or microsecond TIMESTAMP."""
     text = value.isoformat() if isinstance(value, date) else value
     if not isinstance(text, str):
@@ -281,18 +281,22 @@ def _temporal_parameter(connection, key_type, value):
     if re.fullmatch(r"-290308-12-21T\d\d:\d\d:\d\d(?:\.\d{6})?", text):
         # Only sqlwhy's ISO spelling on the first partial day needs integer
         # binding: DuckDB's timestamp parser overflows at midnight.
-        day, clock = text.split("T")
-        days, micros = connection.execute("""
-            SELECT system.main.date_diff('day', DATE '1970-01-01', ?::DATE), system.main.epoch_us(?::TIME)
-        """, [day, clock]).fetchone()
-        return _FirstDay(days * 86_400_000_000 + micros)
+        try:
+            clock = time.fromisoformat(text.split("T")[1])
+        except ValueError:
+            raise ValueError(error) from None
+        seconds = clock.hour * 3600 + clock.minute * 60 + clock.second
+        micros = (-106_751_992 * 86_400 + seconds) * 1_000_000 + clock.microsecond
+        if micros < -(2**63) or micros == -(2**63) + 1:  # -infinity
+            raise ValueError(error)
+        return _FirstDay(micros)
     return value
 
 
 def _key_parameter(connection, key_type, value):
     """Reject loss of precision before casting a trace target to the key type."""
     if key_type.id in ("date", "timestamp"):
-        return _temporal_parameter(connection, key_type, value)
+        return _temporal_parameter(key_type, value)
     if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
         return value
     target = value.object if isinstance(value, duckdb.Value) else value
