@@ -17,8 +17,9 @@ def con():
 
 def check_error(error, stage, reason="failed"):
     assert str(error) == (
-        f"{stage} trace {reason}. Other rows may have been read. "
-        "Run the step separately to diagnose it or use sqlwhy audit --limit 0 for report totals."
+        f"{stage} trace {reason} and may have read other rows. "
+        "Check that the target fits the key type or run the step separately. "
+        "If the report runs, use sqlwhy audit --limit 0 for totals."
     )
     assert error.__cause__ is error.__context__ is None
     assert "PRIVATE_BAD" not in "".join(traceback.format_exception(error))
@@ -109,3 +110,31 @@ def test_memory_limit(con):
     with pytest.raises(duckdb.OutOfMemoryException) as failure:
         trace_row(con, "SELECT id FROM t WHERE id > 0", "id", 1)
     check_error(failure.value, "WHERE", "ran out of memory")
+
+
+def test_absent_key_does_not_force_lookup_cast(con):
+    con.execute("CREATE TABLE orders(k INT); CREATE TABLE lookup AS SELECT 'bad' AS j")
+    sql = "SELECT o.k FROM orders o LEFT JOIN lookup l ON o.k = l.j"
+    assert trace_row(con, sql, "k", 2)["status"] == "source_absent"
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_removed_key_does_not_force_lookup_cast(con, replay):
+    con.execute("CREATE TABLE lookup AS SELECT 'bad' AS j")
+    join = "SELECT a.id FROM a LEFT JOIN lookup l ON a.id = l.j"
+    sql = "WITH a AS (SELECT id FROM t WHERE id IS NULL)"
+    sql += f", b AS ({join}) SELECT id FROM b" if replay else f" {join}"
+    assert audit_rows(con, sql, "id", 1, limit=0)["violation_count"] == 2
+    trace = trace_row(con, sql, "id", 1)
+    assert trace["status"] == "removed"
+    assert audit_rows(con, sql, "id", 1, limit=1)["examples"] == [trace]
+
+
+@pytest.mark.parametrize("kind, value", [("DATE", "2020-01-01"), ("UUID", "00000000-0000-0000-0000-000000000001")])
+def test_invalid_target_advice(con, kind, value):
+    con.execute(f"CREATE TABLE keyed(id {kind})")
+    con.execute("INSERT INTO keyed VALUES (?)", [value])
+    target = "PRIVATE_BAD"
+    with pytest.raises(duckdb.ConversionException) as failure:
+        trace_row(con, "SELECT id FROM keyed", "id", target)
+    check_error(failure.value, "source")

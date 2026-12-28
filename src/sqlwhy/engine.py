@@ -280,16 +280,20 @@ def _trace_stats(connection, statement, params, plan, label):
     # Raise outside the handler so __context__ cannot expose another row.
     stages = [name for name, clause in (("JOIN", plan.join_sql), ("WHERE", plan.where_sql)) if clause]
     stage = " and ".join(stages) or "source"
-    raise error_type(f"{label}{stage} trace {reason}. Other rows may have been read. "
-                     "Run the step separately to diagnose it or use sqlwhy audit --limit 0 for report totals.")
+    raise error_type(f"{label}{stage} trace {reason} and may have read other rows. "
+                     "Check that the target fits the key type or run the step separately. "
+                     "If the report runs, use sqlwhy audit --limit 0 for totals.")
 
 
-def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label=""):
+def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label="",
+                  prefix_has_join=False):
     columns, native_only, text_inputs, sample_inputs = prepared
+    # Equality can propagate across a join and force casts on unrelated lookup rows.
+    equality = not (prefix_has_join or plan.join_sql) and isinstance(value, (str, int, float, bytes))
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
                             text_inputs=text_inputs, prefix=prefix, relations=relations,
-                            equality=isinstance(value, (str, int, float, bytes)))
+                            equality=equality)
     stats = _trace_stats(connection, statement, [value] * args, plan, label)
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
@@ -379,9 +383,11 @@ def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
 def _trace_chain(connection, chain, key, value, prepared):
     parameter = _key_parameter(connection, chain.key_type, value)
     stages = []
+    prefix_has_join = False
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql,
-                            chain.relations, f"{_label(step.name)}: ")
+                            chain.relations, f"{_label(step.name)}: ", prefix_has_join=prefix_has_join)
+        prefix_has_join = prefix_has_join or step.query.join_sql is not None
         if stages:
             if run[0]["after"] != stages[-1]["after"]:
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")
