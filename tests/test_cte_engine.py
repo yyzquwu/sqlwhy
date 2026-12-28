@@ -200,18 +200,6 @@ def test_stage_conversion_error_labels_the_cte(con):
             run()
 
 
-def test_guarded_trace_filters_key_before_cast_in_scan_and_replay(con):
-    con.execute("CREATE TABLE t AS FROM (VALUES (81001, '1'), (81002, 'PRIVATE_BAD')) v(id, s)")
-    sql = """WITH a AS (SELECT id, s FROM t WHERE s::INT > 0 AND id > 0)
-             SELECT id FROM a WHERE id = 81001"""
-    assert con.execute(sql).fetchall() == [(81001,)]
-    con.execute("BEGIN TRANSACTION READ ONLY")
-    result = trace_row(con, sql, "id", "81001")
-    assert [stage["after"] for stage in result["stages"]] == [1, 1, 1]
-    assert result["stages"][1]["truth_counts"]["UNCLASSIFIED"] == 0
-    assert audit_rows(con, sql, "id", 0)["examples"] == [trace_row(con, sql, "id", 81001)]
-
-
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_lookup_cast_error_does_not_expose_unrelated_values(con, wrapped):
     con.execute("CREATE TABLE lookup AS FROM (VALUES ('1'), ('PRIVATE_BAD')) v(k)")

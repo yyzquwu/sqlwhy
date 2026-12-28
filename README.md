@@ -117,7 +117,7 @@ The second command passes. Substitute `examples/payments_fanout.csv` for the pay
 - Integer and DECIMAL keys require an exactly representable target. For example, `--trace id=1.1` on an INTEGER key exits 2. FLOAT and DOUBLE keys still use DuckDB’s nearest-value comparison.
 - `--expect` checks `present`, `removed` or `source_absent`. Combine `--expect removed --expect-rows 0` to require that the ID existed in the source and disappeared.
 - A filter normally reports TRUE, FALSE and UNKNOWN counts with example inputs. When a guarded cast could fail if evaluated separately, sqlwhy uses DuckDB's native counts and marks discarded rows `UNCLASSIFIED`. The unavailable JSON breakdown is `null` and samples are omitted.
-- On the development branch, trace stage errors omit values because DuckDB may read other rows, including while tracing audit examples. Run the step separately to diagnose the failure. Errors while opening or parsing an input file can quote lines from that file.
+- On the development branch, trace stage errors omit values even when an ordered report or audit totals succeed, because a step can read other rows in isolation. Check that the target fits the key type or run the step separately. If the report runs, use `sqlwhy audit --limit 0` for totals. Errors while opening or parsing an input file can quote lines from that file.
 
 ## Compare two report outputs
 

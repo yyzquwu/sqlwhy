@@ -99,14 +99,11 @@ def _sample_type(kind):
 
 
 def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key=False, text_inputs=(),
-          prefix="", relations=(), equality=False) -> tuple[str, int]:
+          prefix="", relations=()) -> tuple[str, int]:
     """Build a single read statement for counts and evidence from one snapshot."""
     rows = _cte_name("rows", plan, relations)
     ctes, stats = [], []
-    # Equality lets DuckDB combine the key with range filters and push it
-    # through CTEs. Keep null-safe matching for parameters that can bind NULL.
-    operator = "=" if equality else "IS NOT DISTINCT FROM"
-    predicate = "IS NULL" if null_key else f"{operator} system.main.cast_to_type(?, {key})"
+    predicate = "IS NULL" if null_key else f"IS NOT DISTINCT FROM system.main.cast_to_type(?, {key})"
     key_filter = f"WHERE {key} {predicate}"
     args = 1
     if plan.join_sql:
@@ -267,34 +264,33 @@ def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
     return columns, needs_native_guard(plan.where_expr, types), text_inputs, sample_inputs
 
 
-def _trace_stats(connection, statement, params, plan, label):
+def _trace_query(connection, statement, params, plan, label="", *, bind_only=False):
     try:
-        return connection.execute(statement, params).fetchone()
+        result = connection.execute(statement, params)
+        return None if bind_only else result.fetchone()
     except duckdb.Error as err:
         error_type = type(err)
-        reason = "failed"
-        if isinstance(err, duckdb.InterruptException):
-            reason = "was interrupted"
+        reason = "Execution error"
+        if isinstance(err, duckdb.ConversionException):
+            reason = "Conversion error"
+        elif isinstance(err, duckdb.InterruptException):
+            reason = "Interruption"
         elif isinstance(err, duckdb.OutOfMemoryException):
-            reason = "ran out of memory"
+            reason = "Out of memory"
     # Raise outside the handler so __context__ cannot expose another row.
     stages = [name for name, clause in (("JOIN", plan.join_sql), ("WHERE", plan.where_sql)) if clause]
     stage = " and ".join(stages) or "source"
-    raise error_type(f"{label}{stage} trace {reason} and may have read other rows. "
+    raise error_type(f"{reason} in {label}{stage} trace, which may have read other rows. "
                      "Check that the target fits the key type or run the step separately. "
                      "If the report runs, use sqlwhy audit --limit 0 for totals.")
 
 
-def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label="",
-                  prefix_has_join=False):
+def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label=""):
     columns, native_only, text_inputs, sample_inputs = prepared
-    # Equality can propagate across a join and force casts on unrelated lookup rows.
-    equality = not (prefix_has_join or plan.join_sql) and isinstance(value, (str, int, float, bytes))
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
-                            text_inputs=text_inputs, prefix=prefix, relations=relations,
-                            equality=equality)
-    stats = _trace_stats(connection, statement, [value] * args, plan, label)
+                            text_inputs=text_inputs, prefix=prefix, relations=relations)
+    stats = _trace_query(connection, statement, [value] * args, plan, label)
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -328,7 +324,7 @@ def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False)
     parameter = _key_parameter(connection, key_type, value)
     if standalone and plan.order_start is not None:
         connection.execute(f"DESCRIBE {plan.statement_sql}")
-        connection.execute("SELECT ?", [parameter])
+        _trace_query(connection, "SELECT ?", [parameter], plan, bind_only=True)
         _evaluate_ordered_report(connection, plan.statement_sql)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
@@ -397,17 +393,13 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     parameter = _key_parameter(connection, chain.key_type, value)
     if standalone and chain.ordered_sql is not None:
         # Match the first stage's parameter error before reading any report rows.
-        try:
-            connection.execute("SELECT ?", [parameter])
-        except duckdb.Error as err:
-            raise type(err)(f"{_label(chain.steps[0][0].name)}: {err}") from err
+        first, _ = chain.steps[0]
+        _trace_query(connection, "SELECT ?", [parameter], first.query, f"{_label(first.name)}: ", bind_only=True)
         _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
-    prefix_has_join = False
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql,
-                            chain.relations, f"{_label(step.name)}: ", prefix_has_join=prefix_has_join)
-        prefix_has_join = prefix_has_join or step.query.join_sql is not None
+                            chain.relations, f"{_label(step.name)}: ")
         if stages:
             if run[0]["after"] != stages[-1]["after"]:
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")
