@@ -15,7 +15,7 @@ Exit 0 means completion with the supplied expectations met. Exit 2 means the com
 
 SQL files are decoded as `utf-8-sig`, which strips an optional UTF-8 BOM and preserves CRLF, LF and lone CR. Line endings inside multi-line literals affect comparisons, so the same query saved with different line endings can produce different results.
 
-Plain-text SQL evidence displays LF and CRLF as line breaks and keeps tabs. It shows lone CR as `\r` and other C0 controls, DEL and C1 controls as `\xNN`. Executed SQL and clause text in JSON retain the original characters.
+Plain-text SQL evidence displays LF and CRLF as line breaks and keeps tabs. It shows lone CR as `\r` and other C0 controls, DEL and C1 controls as `\xNN`. JSON-quoted text keys use JSON escapes, including `\u00NN` for DEL and C1, so they can be reused with `--trace`. Executed SQL and clause text in JSON retain the original characters.
 
 ## Suite files
 

@@ -138,3 +138,40 @@ expect_rows = 1
     trace = report if mode == "trace" else report["examples"][0]
     stage = trace["stages"][-1]
     assert (stage["cte"], stage["clause"]) == (cte, clause)
+
+
+@pytest.mark.parametrize("args", [
+    ["report.sql", "--table", "t=t.csv", "--trace", "t.id=1"],
+    ["report.sql", "--table", "t=t.csv", "--trace", "t.id=1", "--json"],
+    ["audit", "report.sql", "--table", "t=t.csv", "--key", "t.id", "--expect-rows", "1"],
+    ["audit", "report.sql", "--table", "t=t.csv", "--key", "t.id", "--expect-rows", "1", "--json"],
+    ["check", "suite.toml"],
+    ["check", "suite.toml", "--json"],
+    ["check", "suite.toml", "--markdown"],
+])
+def test_sqlglot_warning_does_not_reach_stderr(tmp_path, args):
+    (tmp_path / "t.csv").write_bytes(b"id\n1\n")
+    (tmp_path / "report.sql").write_bytes(b"EXPLAIN SELECT 'a\rPASS' FROM t")
+    (tmp_path / "suite.toml").write_text('''version = 1
+[tables]
+t = "t.csv"
+[[checks]]
+name = "rows"
+type = "audit"
+sql = "report.sql"
+key = "t.id"
+expect_rows = 1
+''')
+    proc = subprocess.run([sys.executable, "-m", "sqlwhy", *args],
+                          cwd=tmp_path, capture_output=True, timeout=60)
+    assert proc.returncode == 2 and not proc.stdout
+    assert b"error:" in proc.stderr
+    assert b"\r" not in proc.stderr.replace(b"\r\n", b"\n")
+    assert b"PASS" not in proc.stderr
+
+
+def test_unknown_option_escapes_controls():
+    proc = subprocess.run([sys.executable, "-m", "sqlwhy", "demo", "--bad\r\x1b"],
+                          capture_output=True, timeout=60)
+    assert proc.returncode == 2
+    assert rb"--bad\r\x1b" in proc.stderr

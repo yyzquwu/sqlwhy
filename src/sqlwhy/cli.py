@@ -8,6 +8,7 @@ from pathlib import Path
 
 import duckdb
 
+from ._logging import suppress_sqlglot_logs
 from .audit import audit_rows
 from .demo import DEMOS, open_demo, trace_flat_counts
 from .diff import diff_rows
@@ -52,9 +53,14 @@ def _inputs(parser):
                         help="local CSV or Parquet file to load as NAME (repeatable)")
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(_display(message))
+
+
 def _parser(command):
     if command == "check":
-        parser = argparse.ArgumentParser(prog="sqlwhy check", description="Run the audit and diff checks in a TOML suite.")
+        parser = _ArgumentParser(prog="sqlwhy check", description="Run the audit and diff checks in a TOML suite.")
         parser.add_argument("project", type=Path, help="path to the project TOML")
         parser.add_argument("--limit", type=_nonnegative_int, default=5, help="maximum examples per check")
         output = parser.add_mutually_exclusive_group()
@@ -62,7 +68,7 @@ def _parser(command):
         output.add_argument("--markdown", action="store_true", help="print a CI job summary with counts only")
         return parser
     if command == "diff":
-        parser = argparse.ArgumentParser(prog="sqlwhy diff", description="Compare two outputs by key multiplicity.")
+        parser = _ArgumentParser(prog="sqlwhy diff", description="Compare two outputs by key multiplicity.")
         parser.add_argument("before", help="baseline table or view")
         parser.add_argument("after", help="candidate table or view")
         _inputs(parser)
@@ -92,7 +98,7 @@ def _parser(command):
         "  check       Run a TOML suite of audit and diff checks.\n"
         "  demo        Try a built-in example with sample data."
     )
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"sqlwhy {command}" if command else "sqlwhy",
         description=("Run a built-in row trace or CTE audit." if demo else
                      "Check the report row count for every source key." if audit else
@@ -138,8 +144,14 @@ def _display(text):
     return text.replace("\r\n", "\n").translate(_CONTROL_ESCAPES)
 
 
+# JSON already escapes C0. Keep the remaining escapes valid for --trace.
+_JSON_ESCAPES = {code: f"\\u{code:04x}" for code in range(127, 160)}
+
+
 def _literal(value):
-    return "NULL" if value is None else _display(json.dumps(value, ensure_ascii=False, default=str))
+    if value is None:
+        return "NULL"
+    return json.dumps(value, ensure_ascii=False, default=str).translate(_JSON_ESCAPES)
 
 
 def _clause(stage):
@@ -218,7 +230,7 @@ def _show_diff(result):
 
 
 def _cli_error(parser, err):
-    msg = _display(str(err))
+    msg = str(err)
     if isinstance(err, UnsupportedSQLShape):
         msg += ("\n\nIf your query runs in DuckDB, save the two outputs as tables or views and compare them.\n"
                 "  sqlwhy diff BEFORE AFTER --db ... --key ...\n"
@@ -227,6 +239,7 @@ def _cli_error(parser, err):
     parser.error(msg)
 
 
+@suppress_sqlglot_logs()
 def main(argv=None):
     console = argv is None
     if console:
