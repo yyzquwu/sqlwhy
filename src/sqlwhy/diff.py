@@ -63,7 +63,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     if value is not None:
         v = "system.main.decode(v)" if lvt.id == "varchar" else "v"
         record = f"system.main.struct_pack(value := {v}, before_rows := b, after_rows := a)"
-        witness = f"system.main.first({record} ORDER BY v NULLS FIRST)"
+        witness = f"system.main.first({record} ORDER BY v ASC NULLS FIRST)"
         grouped = f"""SELECT k, system.main.sum(b) AS b, system.main.sum(a) AS a, system.main.bool_or(b <> a) AS different,
                         {witness} FILTER (WHERE b > a) AS lost,
                         {witness} FILTER (WHERE a > b) AS gained
@@ -77,10 +77,10 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
                system.main.count(*) FILTER (WHERE b = 0), system.main.count(*) FILTER (WHERE a = 0),
                system.main.count(*) FILTER (WHERE b > 0 AND a > b), system.main.count(*) FILTER (WHERE a > 0 AND a < b),
                system.main.count(*) FILTER (WHERE {values_only}),
-               (SELECT system.main.list(example ORDER BY k NULLS FIRST)
+               (SELECT system.main.list(example ORDER BY k ASC NULLS FIRST)
                 FROM (SELECT k, system.main.struct_pack(
                           key := {display}, before_rows := b, after_rows := a{extra}) AS example
-                      FROM {counts} WHERE {changed} ORDER BY k NULLS FIRST LIMIT ?) AS samples)
+                      FROM {counts} WHERE {changed} ORDER BY k ASC NULLS FIRST LIMIT ?) AS samples)
         FROM {counts}
     """, [min(limit, _BIGINT_MAX)]).fetchone()
     b, a, added, removed, increased, decreased, modified, examples = result

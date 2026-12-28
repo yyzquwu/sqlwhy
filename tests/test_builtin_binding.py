@@ -22,7 +22,7 @@ def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
     # Keep fixture SELECTs function-free so every parsed call belongs to sqlwhy.
     csv = tmp_path / "a.csv"
     parquet = tmp_path / "b.parquet"
-    csv.write_text("k,v,t\nA,x,2025-01-01\nB,y,2025-01-02\n")
+    csv.write_text("k,v,t\nA,x,2025-01-01\nA,z,2025-01-01\nB,y,2025-01-02\nC,y,2025-01-03\n,y,2025-01-04\n")
     with duckdb.connect() as con:
         con.execute("COPY (SELECT 'A' k, 'X' v) TO ? (FORMAT PARQUET)", [str(parquet)])
 
@@ -32,10 +32,22 @@ def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
             report = """SELECT a.k FROM __sqlwhy_diff a LEFT JOIN b ON a.k = b.k
                         WHERE a.v = 'x' AND a.ts IS NOT NULL"""
             chain = f"WITH __sqlwhy_rows AS ({report}) SELECT k FROM __sqlwhy_rows"
+            typed = []
+            for kind in ("INTEGER", "DECIMAL(8,2)", "DOUBLE"):
+                con.execute(f"CREATE OR REPLACE VIEW nums AS SELECT i::{kind} k FROM (VALUES (1), (2), (NULL)) t(i)")
+                guarded = "SELECT k FROM nums WHERE k IS NOT NULL AND CAST(k AS INT) > 1"
+                typed.extend((
+                    trace_row(con, guarded, "k", 1),
+                    trace_row(con, guarded, "k", None),
+                    audit_rows(con, guarded, "k", 1),
+                    diff_rows(con, "nums", "nums", "k"),
+                ))
             return (
+                *typed,
                 trace_flat_counts(demo),
                 diff_rows(con, "__sqlwhy_diff", "b", "k", value="v"),
-                diff_rows(con, "a", "b", "k"),
+                diff_rows(con, "a", "b", "k", limit=2),
+                trace_row(con, report, "k", None),
                 trace_row(con, report, "k", "A"),
                 trace_row(con, "SELECT k FROM a WHERE v IN ('x', 'y') AND t > '2020-01-01'", "k", "A"),
                 audit_rows(con, report, "k", 1),
@@ -63,13 +75,21 @@ def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
 
     connect = duckdb.connect
 
+    arities = {}
+    for call in calls:
+        arities.setdefault(call["function_name"], set()).add(len(call["children"]))
+
     def shadowed(*args, **kwargs):
         con = connect(*args, **kwargs)
-        for name in sorted({call["function_name"] for call in calls}):
+        con.execute("SET default_order = 'DESC'")
+        con.execute("SET default_null_order = 'NULLS_FIRST'")
+        for name, sizes in arities.items():
             body = "TABLE SELECT false" if name.startswith("read_") else "false"
-            arity = next(len(c["children"]) for c in calls if c["function_name"] == name)
-            params = ", ".join(f"x{i}" for i in range(arity))
-            con.execute(f'CREATE MACRO "{name}"({params}) AS {body}')
+            overloads = []
+            for size in sorted(sizes):
+                params = ", ".join(f"x{i}" for i in range(size))
+                overloads.append(f"({params}) AS {body}")
+            con.execute(f'CREATE MACRO "{name}"' + ", ".join(overloads))
         return con
 
     assert calls

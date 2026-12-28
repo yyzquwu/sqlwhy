@@ -40,7 +40,7 @@ def _audit_sql(plan, key_col, index, width, text_key, statement_sql=None, relati
             SELECT system.main.count(*) AS report_rows, system.main.count(COLUMNS(*)) FROM {report}
         )
         SELECT source_rows, source_keys, violation_count, matched_report_rows,
-               (SELECT system.main.list(example ORDER BY k NULLS FIRST)
+               (SELECT system.main.list(example ORDER BY k ASC NULLS FIRST)
                 FROM (SELECT k, system.main.struct_pack(
                           value := sample_value, source_rows := source_rows, output_rows := output_rows) AS example
                       FROM {counts} WHERE output_rows <> ? ORDER BY k ASC NULLS FIRST LIMIT ?) AS samples),
