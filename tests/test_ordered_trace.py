@@ -2,6 +2,7 @@
 
 import json
 import random
+from fractions import Fraction
 
 import duckdb
 import pytest
@@ -95,8 +96,9 @@ def test_seeded_stage_sql_matches_after_full_evaluation(monkeypatch):
             assert "ORDER /* ) */ BY" in calls[evaluation][0]
             binding = next(j for j, (sql, _) in enumerate(calls) if "ORDER /* ) */ BY" in sql)
             assert calls[binding][0].startswith("DESCRIBE ")
-            assert binding < evaluation
-            calls.pop(evaluation)
+            assert binding < evaluation - 1
+            assert calls[evaluation - 1] == ("SELECT ?", ([1],))
+            del calls[evaluation - 1:evaluation + 1]
             calls.pop(binding)
             assert calls == stages
 
@@ -158,3 +160,55 @@ def test_ordered_error_pairs(operation):
                     assert ordered == "full evaluation failed"
                 else:
                     assert ordered == plain, template
+
+
+@pytest.mark.parametrize("chain", [False, True])
+@pytest.mark.parametrize("kind,target", [
+    ("DOUBLE", 10**400),
+    ("DOUBLE", duckdb.Value(2**63, duckdb.sqltypes.BIGINT)),
+    ("INTEGER", Fraction(1, 2)),
+], ids=["huge-int", "overflow-bigint", "fraction"])
+def test_unbindable_target_preserves_transaction(chain, kind, target):
+    template = "SELECT id, s::INT n FROM t{}"
+    if chain:
+        template = f"WITH a AS ({template}) SELECT * FROM a"
+    with duckdb.connect() as con:
+        con.execute(f"CREATE TABLE t(id {kind}, s VARCHAR)")
+        con.execute("BEGIN")
+        con.execute("INSERT INTO t VALUES (1, 'bad')")
+        with pytest.raises(duckdb.Error) as plain:
+            trace_row(con, template.format(""), "id", target)
+        with pytest.raises(type(plain.value)) as ordered:
+            trace_row(con, template.format(" ORDER BY n"), "id", target)
+        assert str(ordered.value) == str(plain.value)
+        assert con.execute("SELECT id FROM t").fetchall() == [(1,)]
+        con.execute("COMMIT")
+        assert con.execute("SELECT id FROM t").fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize("chain", [False, True])
+def test_ordered_bind_preserves_typed_parameter(chain, monkeypatch):
+    sql = "SELECT id FROM t"
+    if chain:
+        sql = f"WITH a AS ({sql}) SELECT * FROM a"
+    target = duckdb.Value(1, duckdb.sqltypes.BIGINT)
+    calls = []
+    execute = duckdb.DuckDBPyConnection.execute
+
+    def record(con, statement, *args):
+        if args:
+            calls.append((statement, args[0]))
+        return execute(con, statement, *args)
+
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t AS SELECT 1::DOUBLE id")
+        monkeypatch.setattr(duckdb.DuckDBPyConnection, "execute", record)
+        expected = trace_row(con, sql, "id", target)
+        assert expected["output_rows"] == 1
+        assert all(statement != "SELECT ?" for statement, _ in calls)
+        stages = calls.copy()
+        calls.clear()
+        assert trace_row(con, sql + " ORDER BY id", "id", target) == expected
+        assert calls.pop(0) == ("SELECT ?", [target])
+        assert calls == stages
+        assert all(params[0] is target for _, params in calls)

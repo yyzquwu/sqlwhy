@@ -302,6 +302,7 @@ def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False)
     parameter = _key_parameter(connection, key_type, value)
     if standalone and plan.order_start is not None:
         connection.execute(f"DESCRIBE {plan.statement_sql}")
+        connection.execute("SELECT ?", [parameter])
         _evaluate_ordered_report(connection, plan.statement_sql)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
@@ -371,6 +372,11 @@ def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
 def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     parameter = _key_parameter(connection, chain.key_type, value)
     if standalone and chain.ordered_sql is not None:
+        # Match the first stage's parameter error before reading any report rows.
+        try:
+            connection.execute("SELECT ?", [parameter])
+        except duckdb.Error as err:
+            raise type(err)(f"{_label(chain.steps[0][0].name)}: {err}") from err
         _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
