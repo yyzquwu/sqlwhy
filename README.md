@@ -22,9 +22,9 @@ Expect **2 violations** and exit code **1**. Here's where the counts change.
 
 Order 41 has two settled payments. Order 42 has no payment, so its status is SQL `NULL` and the filter removes it. For a report that should keep every order once, I join to the primary payment and keep unpaid orders.
 
-![Terminal demo of sqlwhy finding a duplicated order and a missing order, then passing the repaired report](https://raw.githubusercontent.com/yyzquwu/sqlwhy/v1.0.1/docs/audit.gif)
+![Terminal demo of sqlwhy finding a duplicated order and a missing order, then passing the repaired report](https://raw.githubusercontent.com/yyzquwu/sqlwhy/v2.0.0/docs/audit.gif)
 
-[Broken SQL](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/cte_broken.sql) · [Repaired SQL](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/cte_report.sql) · [CLI, suite format and Python API contracts](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/docs/contracts.md)
+[Broken SQL](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/examples/audit/cte_broken.sql) · [Repaired SQL](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/examples/audit/cte_report.sql) · [CLI, suite format and Python API contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/docs/contracts.md)
 
 ## Install
 
@@ -39,34 +39,46 @@ The package pins DuckDB to `>=1.5.6,<1.6`. If your application runs a different 
 
 ## Check an agent's SQL change
 
-Give an agent a [suite of named checks](examples/audit/agent.toml). It can list expectations and run all or selected checks on one read-only snapshot. The host chooses the project. Calls cannot supply SQL, database paths or table paths.
-
-From this checkout, run the broken and repaired reports together.
+Run this in an empty directory with a Python 3.11+ virtual environment. The report drops order 2.
 
 ```sh
-python -m pip install .
+python -m pip install sqlwhy==2.0.0
+printf 'id\n1\n2\n' > orders.csv
+echo 'SELECT id FROM orders WHERE id = 1' > report.sql
+cat > sqlwhy.toml <<'TOML'
+version = 1
+[tables]
+orders = "orders.csv"
+[[checks]]
+name = "orders"
+type = "audit"
+sql = "report.sql"
+key = "id"
+expect_rows = 1
+TOML
+
 sqlwhy-agent --describe
-echo '{}' | sqlwhy-agent --project examples/audit/agent.toml --call list_checks
-echo '{"names":["before","after"],"limit":2}' | sqlwhy-agent --project examples/audit/agent.toml --call run_checks
+echo '{}' | sqlwhy-agent --project sqlwhy.toml --call list_checks
+echo '{"names":["orders"]}' | sqlwhy-agent --project sqlwhy.toml --call run_checks
 ```
 
-`before` reports two violations. One example grows from one row to two at a join. The other loses its only row to a filter with an unknown SQL truth value. `after` passes.
+`list_checks` lists one audit named `orders` with `expected_rows: 1`. `run_checks` returns `failed_checks: 1`, `passed: false` and `violation_count: 1`. The filter takes one row to zero. Completed calls exit 0. Use `sqlwhy check` for a failing CI exit code.
 
-If one check cannot run, the agent returns an error without partial results. A missing SQL file for `before` in the example above gives you `{"names":["before"],"limit":2}` to retry just that check after a fix. The original example limit carries over, including zero.
+For your own suite, set `--project` and use your own check names from `list_checks`. Omit `names` to run all checks in one read-only snapshot. Choose a trusted project and non-sensitive names. Calls accept no SQL or paths. Results include names and counts and omit keys, values, SQL and filenames.
 
-The JSON command puts these arguments in `retry` on stderr. MCP includes them in the error text. In Python, catch `sqlwhy.agent.CheckError` as `err` and call `run_checks(project, **err.retry)`. Project, connection and resource errors omit the retry arguments.
+For [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools), replace the example path with the absolute path to your TOML file.
 
-For unsupported audit queries, Python exposes `err.reason` and JSON includes `reason` alongside `retry` (for example, `expression` for unsupported scalar expressions). The [reason code](docs/contracts.md#agent-errors) describes an audit limit, not a defect in the report, and MCP suggests a user-configured diff of saved outputs alongside the code.
-
-For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) client, install `python -m pip install ".[mcp]"` from this checkout. Set the executable and project paths in the client's stdio configuration.
+```sh
+uvx --python 3.12 --from 'sqlwhy[mcp]==2.0.0' sqlwhy-agent --project /absolute/path/to/sqlwhy.toml --mcp
+```
 
 ```json
-{"mcpServers":{"sqlwhy":{"command":"sqlwhy-agent","args":["--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
+{"mcpServers":{"sqlwhy":{"command":"uvx","args":["--python","3.12","--from","sqlwhy[mcp]==2.0.0","sqlwhy-agent","--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
 ```
 
-- Choose a trusted suite and inputs. Each call reads the configuration again. Discovery reads only TOML. Running a selection loads the configured data sources together and reads SQL only for selected audits. Use non-sensitive check names, which are returned alongside counts. Keys, values, SQL text and filenames stay out of results.
-- Use up to 32 checks with names up to 128 characters. Omit `names` for all checks. `limit` controls examples per check (0–5, default 3). Totals cover all keys. Each example includes up to eight stage changes. Stage 0 is the source. `change_count` includes changes beyond that cap.
-- `--call` accepts one UTF-8 JSON object up to 64 KiB. A completed run exits 0, including failed expectations. Inspect `failed_checks` and each `passed` flag. Invalid requests or execution errors exit 2. For a CI exit code on failed expectations use `sqlwhy check`. Python integrations can import `list_checks` and `run_checks` from `sqlwhy.agent`.
+- Use up to 32 checks with names up to 128 characters. Set `limit` to 0–5 examples per check (default 3). Each example shows up to eight stage changes. Totals cover all keys.
+- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. Check-specific errors include `retry` arguments. Unsupported audits include a [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/docs/contracts.md#agent-errors). MCP reports these in the error text.
+- Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. After fixing a failed check, retry with `run_checks(project, **err.retry)`.
 
 ## Audit every key
 
@@ -102,6 +114,7 @@ sqlwhy examples/report.sql --table orders=examples/orders.csv --table payments=e
 The second command passes. Substitute `examples/payments_fanout.csv` for the payments file and it fails with `Expected row count 1, got 2.`
 
 - `--trace` accepts an unqualified key, the left table alias or an unambiguous base table name. Bare `NULL` means SQL NULL. Leading zeros in `0042` survive for text IDs.
+- Integer and DECIMAL keys require an exactly representable target. For example, `--trace id=1.1` on an INTEGER key exits 2. FLOAT and DOUBLE keys still use DuckDB’s nearest-value comparison.
 - `--expect` checks `present`, `removed` or `source_absent`. Combine `--expect removed --expect-rows 0` to require that the ID existed in the source and disappeared.
 - A filter normally reports TRUE, FALSE and UNKNOWN counts with example inputs. When a guarded cast could fail if evaluated separately, sqlwhy uses DuckDB's native counts and marks discarded rows `UNCLASSIFIED`. The unavailable JSON breakdown is `null` and samples are omitted.
 
@@ -116,7 +129,7 @@ sqlwhy diff previous_discounts current_discounts --db warehouse.duckdb --key cod
 
 By default the diff compares the number of rows for each key, ignoring row order. Use `--after-key` if the candidate renamed the key. Corresponding columns must have matching supported DuckDB types. Text comparisons use exact UTF-8 bytes.
 
-With `--value`, sqlwhy compares how often each value occurs within a key, including duplicates and NULLs. In the Shopify fixture, the discount for `save5` changed from 10 to 5 while each report still had one row. The key appears in `modified_keys`. [Executable comparison](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/tests/test_diff_values.py)
+With `--value`, sqlwhy compares how often each value occurs within a key, including duplicates and NULLs. In the Shopify fixture, the discount for `save5` changed from 10 to 5 while each report still had one row. The key appears in `modified_keys`. [Executable comparison](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/tests/test_diff_values.py)
 
 ## Run checks in CI
 
@@ -128,7 +141,7 @@ Keep recurring audits and diffs in one TOML file. Choose a DuckDB `database` or 
   run: sqlwhy check examples/audit/sqlwhy.toml --markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
-[Runnable suite](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/examples/audit/sqlwhy.toml) · [CI workflow](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/.github/workflows/test.yml) · [audit benchmark](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/benchmarks/README.md)
+[Runnable suite](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/examples/audit/sqlwhy.toml) · [CI workflow](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/.github/workflows/test.yml) · [audit benchmark](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/benchmarks/README.md)
 
 | Exit | Meaning |
 | ---: | --- |
@@ -145,7 +158,7 @@ import duckdb
 from sqlwhy import audit_rows, trace_row
 
 with duckdb.connect("warehouse.duckdb", read_only=True) as con:
-    sql = Path("report.sql").read_text()
+    sql = Path("report.sql").read_bytes().decode("utf-8-sig")
     con.execute("BEGIN TRANSACTION READ ONLY")
     audit = audit_rows(con, sql, "orders.id", expected_rows=1, limit=3)
     print(audit["violation_count"])
@@ -170,7 +183,7 @@ Use trusted local queries and deterministic sources. Traces may include source v
 
 On synthetic data, sqlwhy traced an unchanged MIT Open Learning report to the inner join where mismatched platform names dropped a row. A Stash query exposed a limit. DuckDB ran the query, but its `SELECT DISTINCT` prevented a trace.
 
-The [ten-case study](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/research/results.md) documents the source queries, reductions and counts. All ten reduced pre-fix examples were traceable. Two repaired examples still use unsupported SQL. These cases illustrate specific behaviors and cannot estimate coverage of arbitrary SQL. See also the [dbt compilation and compatibility results](https://github.com/yyzquwu/sqlwhy/blob/v1.0.1/research/dbt/README.md).
+The [ten-case study](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/research/results.md) documents the source queries, reductions and counts. All ten reduced pre-fix examples were traceable. Two repaired examples still use unsupported SQL. These cases illustrate specific behaviors and cannot estimate coverage of arbitrary SQL. See also the [dbt compilation and compatibility results](https://github.com/yyzquwu/sqlwhy/blob/v2.0.0/research/dbt/README.md).
 
 ```sh
 python -m pip install -e ".[test]"
