@@ -100,6 +100,37 @@ def test_missing_project_has_no_private_cause(tmp_path, call):
     assert_sanitized(failure.value)
 
 
+@pytest.mark.parametrize("source", ["missing", "directory", "invalid_utf8"])
+def test_sql_loading_error_has_no_private_cause(tmp_path, source):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    sql = folder / "cte_report.sql"
+    sql.unlink()
+    if source == "directory":
+        sql.mkdir()
+    elif source == "invalid_utf8":
+        sql.write_bytes(b"SELECT 'private_bytes'\xff")
+
+    with pytest.raises(CheckError, match="Cannot execute") as failure:
+        run_checks(folder / "agent.toml", limit=0)
+    assert failure.value.retry == {"names": ["after"], "limit": 0}
+    assert failure.value.reason is None
+    assert_sanitized(failure.value)
+
+
+def test_parser_warning_suppressed_until_agent_error(tmp_path, caplog):
+    from sqlwhy.query import parse_query
+
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    sql = "EXPLAIN SELECT private_column FROM orders"
+    (folder / "cte_report.sql").write_text(sql)
+    with pytest.raises(CheckError):
+        run_checks(folder / "agent.toml", ["after"])
+    assert "private_column" not in caplog.text
+    with pytest.raises(ValueError):
+        parse_query(sql)
+    assert "private_column" in caplog.text
+
+
 def test_shape_error_has_no_private_cause(tmp_path):
     folder = copytree(DEMO.parent, tmp_path / "audit")
     (folder / "cte_report.sql").write_text("SELECT private_fn('private_literal') FROM private_table")

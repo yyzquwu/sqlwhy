@@ -111,3 +111,14 @@ def test_repeatable_file_tables_are_used(tmp_path, capsys):
     assert main([str(sql), "--table", f"orders={orders}", "--table", f"payments={payments}",
                  "--trace", "o.id=42", "--expect", "present", "--expect-rows", "2"]) == 0
     assert "Result  present" in capsys.readouterr().out
+
+
+def test_printed_text_keys_round_trip():
+    from sqlwhy.cli import _literal, _trace_arg
+
+    controls = "".join(chr(code) for code in (*range(32), *range(127, 160)))
+    keys = [*controls, controls + '"\\café東京', r'\x7f\u0080']
+    for key in keys:
+        printed = _literal(key)
+        assert _trace_arg(f"id={printed}") == ("id", key)
+        assert not any(char in controls for char in printed)

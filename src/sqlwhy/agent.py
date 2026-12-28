@@ -1,11 +1,11 @@
 """Count-only diagnostics for an operator-selected project. Only names and limit are agent inputs."""
 
 import json
-import logging
-from threading import get_ident
 
 import duckdb
 
+from ._logging import suppress_sqlglot_logs
+from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
 from .query import UnsupportedSQLShape
 
@@ -118,6 +118,7 @@ def _summary(row):
     return dict(name=name, type=kind, passed=row["passed"], result=counts)
 
 
+@suppress_sqlglot_logs()
 def run_checks(project, names=None, *, limit=3) -> dict:
     """Run all or a nonempty exact selection in project order on one read-only snapshot."""
     if type(limit) is not int or not 0 <= limit <= MAX_LIMIT:
@@ -157,23 +158,13 @@ def _execution_error(failure, limit):
 
 
 def _execute(checks, connect, limit):
-    # SQLGlot can log the original SQL before rejecting it. Leave unrelated callers' logs alone.
-    log, caller = logging.getLogger("sqlglot"), get_ident()
-
-    def other_thread(record):
-        return get_ident() != caller
-
-    log.addFilter(other_thread)
-    try:
-        for name, kind, args in checks:
-            if kind == "audit":
-                try:
-                    args["sql"] = args["sql"].read_text(encoding="utf-8-sig")
-                    args["_sample_inputs"] = False
-                except (OSError, ValueError) as err:
-                    raise _CheckFailure(name, err) from err
-        report = _run_checks(checks, connect, limit)
-        return dict(schema_version=1, failed_checks=report["failed_checks"],
-                    checks=[_summary(row) for row in report["checks"]])
-    finally:
-        log.removeFilter(other_thread)
+    for name, kind, args in checks:
+        if kind == "audit":
+            try:
+                args["sql"] = load_sql(args["sql"])
+                args["_sample_inputs"] = False
+            except (OSError, ValueError) as err:
+                raise _CheckFailure(name, err) from err
+    report = _run_checks(checks, connect, limit)
+    return dict(schema_version=1, failed_checks=report["failed_checks"],
+                checks=[_summary(row) for row in report["checks"]])

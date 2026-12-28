@@ -8,11 +8,12 @@ from pathlib import Path
 
 import duckdb
 
+from ._logging import suppress_sqlglot_logs
 from .audit import audit_rows
 from .demo import DEMOS, open_demo, trace_flat_counts
 from .diff import diff_rows
 from .engine import trace_row
-from .files import open_db, open_tables
+from .files import load_sql, open_db, open_tables
 from .project import check_project
 from .query import UnsupportedSQLShape
 
@@ -52,9 +53,14 @@ def _inputs(parser):
                         help="local CSV or Parquet file to load as NAME (repeatable)")
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(_display(message))
+
+
 def _parser(command):
     if command == "check":
-        parser = argparse.ArgumentParser(prog="sqlwhy check", description="Run the audit and diff checks in a TOML suite.")
+        parser = _ArgumentParser(prog="sqlwhy check", description="Run the audit and diff checks in a TOML suite.")
         parser.add_argument("project", type=Path, help="path to the project TOML")
         parser.add_argument("--limit", type=_nonnegative_int, default=5, help="maximum examples per check")
         output = parser.add_mutually_exclusive_group()
@@ -62,7 +68,7 @@ def _parser(command):
         output.add_argument("--markdown", action="store_true", help="print a CI job summary with counts only")
         return parser
     if command == "diff":
-        parser = argparse.ArgumentParser(prog="sqlwhy diff", description="Compare two outputs by key multiplicity.")
+        parser = _ArgumentParser(prog="sqlwhy diff", description="Compare two outputs by key multiplicity.")
         parser.add_argument("before", help="baseline table or view")
         parser.add_argument("after", help="candidate table or view")
         _inputs(parser)
@@ -92,7 +98,7 @@ def _parser(command):
         "  check       Run a TOML suite of audit and diff checks.\n"
         "  demo        Try a built-in example with sample data."
     )
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"sqlwhy {command}" if command else "sqlwhy",
         description=("Run a built-in row trace or CTE audit." if demo else
                      "Check the report row count for every source key." if audit else
@@ -125,14 +131,35 @@ def _parser(command):
     return parser
 
 
+_CONTROL_ESCAPES = {
+    code: f"\\x{code:02x}"
+    for code in (*range(32), *range(127, 160))
+    if code not in (9, 10)
+}
+_CONTROL_ESCAPES[13] = r"\r"
+
+
+def _display(text):
+    """Keep line breaks and tabs readable without allowing terminal control sequences."""
+    return text.replace("\r\n", "\n").translate(_CONTROL_ESCAPES)
+
+
+# JSON already escapes C0. Keep the remaining escapes valid for --trace.
+_JSON_ESCAPES = {code: f"\\u{code:04x}" for code in range(127, 160)}
+
+
 def _literal(value):
-    return "NULL" if value is None else json.dumps(value, ensure_ascii=False, default=str)
+    if value is None:
+        return "NULL"
+    return json.dumps(value, ensure_ascii=False, default=str).translate(_JSON_ESCAPES)
 
 
 def _clause(stage):
+    clause = stage["clause"]
     if "cte" in stage:
-        return f"[{stage['cte'] if stage['cte'] is not None else 'final SELECT'}] {stage['clause']}"
-    return stage["clause"]
+        label = stage["cte"] if stage["cte"] is not None else "final SELECT"
+        clause = f"[{label}] {clause}"
+    return _display(clause)
 
 
 def _show_stage(stage):
@@ -140,16 +167,16 @@ def _show_stage(stage):
     if stage["before"] is not None:
         count = f"{stage['before']} -> {count}"
     print(f"  {_clause(stage)}  [{count}]")
-    print(f"    {stage['detail']}")
+    print(f"    {_display(stage['detail'])}")
     for sample in stage.get("samples", ()):
-        inputs = ", ".join(f"{key} = {_literal(val)}" for key, val in sample["inputs"].items())
+        inputs = ", ".join(f"{_display(key)} = {_literal(val)}" for key, val in sample["inputs"].items())
         if inputs:
             print(f"    {sample['outcome']} with {inputs}")
 
 
 def _show(result):
     target = result["target"]
-    print(f"Tracing {target['key']} = {_literal(target['value'])}")
+    print(f"Tracing {_display(target['key'])} = {_literal(target['value'])}")
     for stage in result["stages"]:
         _show_stage(stage)
     print(f"Result  {result['status']}")
@@ -168,14 +195,14 @@ def _show_audit(result):
     expected = result["expected_rows"]
     examples = result["examples"]
     rows = "row" if expected == 1 else "rows"
-    print(f"Expected {expected} report {rows} per {result['key']}")
+    print(f"Expected {expected} report {rows} per {_display(result['key'])}")
     print(f"Source rows {result['source_rows']}  |  Source keys {result['source_keys']}"
           f"  |  Report rows {result['report_rows']}")
     print(f"Violations {result['violation_count']}  |  Examples shown {len(examples)}")
     for trace in examples:
         target = trace["target"]
         source, *stages = trace["stages"]
-        print(f"\n{target['key']} = {_literal(target['value'])}  [expected {expected}, got {trace['output_rows']}]")
+        print(f"\n{_display(target['key'])} = {_literal(target['value'])}  [expected {expected}, got {trace['output_rows']}]")
         if source["after"] != expected:
             print(f"  {_clause(source)}  [source count already differs: {source['after']}]")
         for stage in stages:
@@ -196,7 +223,7 @@ def _show_diff(result):
         print(f"  {_literal(ex['key'])}  [{ex['before_rows']} -> {ex['after_rows']}]")
         for side in ("decreased_value", "increased_value"):
             if v := ex.get(side):
-                print(f"    {result['value_column']} = {_literal(v['value'])}  "
+                print(f"    {_display(result['value_column'])} = {_literal(v['value'])}  "
                       f"[{v['before_rows']} -> {v['after_rows']}]")
     if "modified_keys" in result:
         print(f"Equal-count keys with changed values: {result['modified_keys']}")
@@ -212,6 +239,7 @@ def _cli_error(parser, err):
     parser.error(msg)
 
 
+@suppress_sqlglot_logs()
 def main(argv=None):
     console = argv is None
     if console:
@@ -238,12 +266,12 @@ def main(argv=None):
                 audit = row["type"] == "audit"
                 count = row["result"]["violation_count" if audit else "changed_keys"]
                 unit = "violation" if audit else "changed key"
-                name = html.escape(" ".join(row["name"].splitlines()))
+                name = html.escape(" ".join(_display(row["name"]).splitlines()))
                 print(f"- **{'PASS' if row['passed'] else 'FAIL'}** <code>{name}</code> "
                       f"({count} {unit}{'' if count == 1 else 's'})")
         else:
             for row in report["checks"]:
-                print(f"{'PASS' if row['passed'] else 'FAIL'}  {row['name']}")
+                print(f"{'PASS' if row['passed'] else 'FAIL'}  {_display(row['name'])}")
                 if not row["passed"]:
                     (_show_audit if row["type"] == "audit" else _show_diff)(row["result"])
             print(f"{len(report['checks'])} checks, {report['failed_checks']} failed")
@@ -262,7 +290,7 @@ def main(argv=None):
             con = open_demo(args.name)
         else:
             if command != "diff":
-                sql = args.sql_file.read_text(encoding="utf-8-sig")
+                sql = load_sql(args.sql_file)
             con = open_db(args.db) if args.db else open_tables(args.table)
         with con:
             con.execute("BEGIN TRANSACTION READ ONLY")

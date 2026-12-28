@@ -13,9 +13,15 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 
 Exit 0 means completion with the supplied expectations met. Exit 2 means the command could not complete. For CLI JSON on completed runs, read stdout regardless of exit 0 or 1. On an input or execution error, read stderr. For a suite execution error, the CLI reports the failing check and emits no partial JSON report. Standalone traces can write expectation diagnostics to stderr on exit 1. `--limit 0` preserves totals and suppresses examples for audit, diff and check.
 
+SQL files are decoded as `utf-8-sig`, which strips an optional UTF-8 BOM and preserves CRLF, LF and lone CR. Line endings inside multi-line literals affect comparisons, so the same query saved with different line endings can produce different results.
+
+Plain-text SQL evidence displays LF and CRLF as line breaks and keeps tabs. It shows lone CR as `\r` and other C0 controls, DEL and C1 controls as `\xNN`. JSON-quoted text keys use JSON escapes, including `\u00NN` for DEL and C1, so they can be reused with `--trace`. Executed SQL and clause text in JSON retain the original characters.
+
 ## Suite files
 
 Use `version = 1` and exactly one input source: `database = "path.duckdb"` or a `[tables]` map of simple table names to CSV or Parquet paths. Paths to data and SQL are relative to the suite file. Check names must be unique. Unsupported fields are errors.
+
+Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stored in the file. DuckDB still infers CSV headers and column types. A directory such as `id=1` neither overrides a stored `id` nor supplies a missing one. If a check relies on a path-only column, include that column in the file.
 
 | Check type | Required fields beyond `name` and `type` | Optional fields |
 | --- | --- | --- |
