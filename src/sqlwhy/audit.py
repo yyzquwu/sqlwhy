@@ -24,7 +24,7 @@ def _audit_sql(plan, key_col, index, width, text_key, statement_sql=None, relati
     # The column counts force DuckDB to evaluate the original projection, including fallible casts.
     return f"""
         WITH {report}({columns}) AS MATERIALIZED (
-            {statement_sql or plan.statement_sql}
+            {statement_sql or plan.audit_sql}
         ), {counts} AS (
             SELECT k, {sample} AS sample_value,
                    count(*) FILTER (WHERE is_source) AS source_rows,
@@ -71,7 +71,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
         if key_type.id not in _KEY_TYPES:
             raise ValueError(f"{_label(base.name)}: Audit does not support key type {key_type}.")
         statement = _audit_sql(base.query, key_col, chain.index, chain.width, key_type.id == "varchar",
-                               steps[-1].statement_sql, chain.relations)
+                               steps[-1].prefix_sql + steps[-1].query.audit_sql, chain.relations)
     else:
         plan = parse_query(sql, connection=connection)
         key_col = _key_column(plan, key)

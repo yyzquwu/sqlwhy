@@ -55,15 +55,39 @@ def test_plain_order_preserves_filter_and_binds_hidden_sort_key():
 
 
 @pytest.mark.parametrize("order", ["n", "2", "ALL"])
-def test_order_cannot_hide_projection_failure_on_another_key(order):
+@pytest.mark.parametrize("cte", [False, True])
+def test_order_cannot_hide_projection_failure_on_another_key(order, cte):
     sql = f"SELECT id, CAST(code AS INT) AS n FROM orders ORDER BY {order}"
+    if cte:
+        sql = f"WITH kept AS ({sql}) SELECT id FROM kept"
     with duckdb.connect() as con:
         con.execute("CREATE TABLE orders AS FROM (VALUES (1, '1'), (2, 'bad')) t(id, code)")
         with pytest.raises(duckdb.ConversionException):
             con.execute(sql).fetchall()
-        for run in (audit_rows, trace_row):
-            with pytest.raises(duckdb.ConversionException):
-                run(con, sql, "id", 1)
+        with pytest.raises(duckdb.ConversionException, match="bad"):
+            audit_rows(con, sql, "id", 1)
+        with pytest.raises(duckdb.ConversionException) as caught:
+            trace_row(con, sql, "id", 1)
+        assert str(caught.value) == (
+            "The whole ordered report must run before one key can be traced. "
+            "It failed. Run the report or sqlwhy audit to see the cause."
+        )
+        assert caught.value.__cause__ is caught.value.__context__ is None
+
+
+def test_duckdb_binds_qualified_and_parenthesized_sort_keys():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE orders AS FROM (VALUES (2), (1)) t(id)")
+        base = "SELECT id FROM orders"
+        for key in ("main.orders.id", "(id)", "((1))", '(main."orders".id)', "id /* + */"):
+            sql = f"{base} ORDER BY {key}"
+            assert con.execute(sql).fetchall() == [(1,), (2,)]
+            assert audit_rows(con, sql, "id", 1) == audit_rows(con, base, "id", 1)
+            assert trace_row(con, sql, "id", 1) == trace_row(con, base, "id", 1)
+        for key, error in [("(99)", "ORDER term out of range"), ("main.orders.missing", "missing")]:
+            for run in (trace_row, audit_rows):
+                with pytest.raises(duckdb.BinderException, match=error):
+                    run(con, f"{base} ORDER BY {key}", "id", 1)
 
 
 def test_grain_catches_flat_counts_and_passes_after_both_fixes():

@@ -58,7 +58,15 @@ class Query:
     where_expr: exp.Expr | None
     base_qualified: bool = False
     right_qualified: bool = False
-    ordered: bool = False
+    order_start: int | None = None
+
+    @property
+    def audit_sql(self):
+        # Keep the sort off DuckDB's source line for projection/filter errors.
+        if self.order_start is None:
+            return self.statement_sql
+        before = self.statement_sql[:self.order_start].rstrip(" \t")
+        return before + "\n" + self.statement_sql[self.order_start:]
 
 
 def _render(node: exp.Expr) -> str:
@@ -136,8 +144,10 @@ def _check_on(node):
 
 def _check_order(order, sql):
     for term in order.expressions:
-        key = term.this
-        if _column(key) or (isinstance(key, exp.Literal) and key.is_int):
+        key = _unparen(term.this)
+        if isinstance(key, exp.Column) and all(isinstance(part, exp.Identifier) for part in key.parts):
+            continue
+        if isinstance(key, exp.Literal) and key.is_int:
             continue
         if isinstance(key, exp.Var) and key.name.upper() == "ALL" and len(order.expressions) == 1:
             continue
@@ -239,6 +249,9 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
     # A two-part name can bind to a STRUCT field or a table alias. Ask DuckDB
     # only after validating the SELECT, and use DESCRIBE so no rows are read.
     for col in stmt.find_all(exp.Column):
+        # Sort keys stay in the original report and are bound only by DuckDB.
+        if order and col.find_ancestor(exp.Order) is order:
+            continue
         if col.table and col.table.translate(_FOLD) not in names:
             if connection is not None:
                 try:
@@ -252,13 +265,17 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
     last_end = max(part.meta["end"] for part in last_table.find_all(exp.Identifier))
     start = next((i for i, t in enumerate(tokens) if t.start > last_end), len(tokens))
     end = next((i for i in range(start, len(tokens)) if tokens[i].token_type == TT.ORDER_BY), len(tokens))
+    # SQLGlot drops unary plus. DuckDB treats +1 as a constant, not a position.
+    if any(t.token_type == TT.PLUS for t in tokens[end:]):
+        raise UnsupportedSQLShape("ORDER BY does not support unary plus", reason="expression")
     stop = next((i for i in range(start, end)
                  if tokens[i].token_type == TT.WHERE and tokens[i - 1].token_type != TT.DOT), end)
     on_sql = sql[tokens[start + 1].start:tokens[stop - 1].end + 1] if join else None
     where_sql = sql[tokens[stop + 1].start:tokens[end - 1].end + 1] if where else None
     right_sql = _render(right) if right else None
     return Query(
-        sql=sql, statement_sql=sql[:tokens[-1].end + 1], projections=tuple(stmt.expressions), ordered=bool(order),
+        sql=sql, statement_sql=sql[:tokens[-1].end + 1], projections=tuple(stmt.expressions),
+        order_start=tokens[end].start if order else None,
         base_sql=_render(base), base_alias=base.alias_or_name, base_name=base.name,
         join_sql=f"{kind.upper()} JOIN {right_sql} ON {on_sql}" if kind else None,
         right_sql=right_sql, right_alias=right.alias_or_name if right else None,

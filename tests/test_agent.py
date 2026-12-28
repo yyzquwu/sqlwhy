@@ -385,6 +385,12 @@ def test_bounded_stages_and_project(tmp_path):
     ("expression", "SELECT id FROM orders ORDER BY CAST(id AS INTEGER)"),
     ("expression", "SELECT id FROM orders ORDER BY id COLLATE nocase"),
     ("expression", "SELECT id FROM orders ORDER BY id, unnest([1, 2])"),
+    ("expression", "SELECT id FROM orders ORDER BY +3"),
+    ("expression", "SELECT id FROM orders ORDER BY id, + /* comment */ id"),
+    ("expression", "SELECT id FROM orders ORDER BY ((+id))"),
+    ("expression", "SELECT id FROM orders ORDER BY abs(sum(id))"),
+    ("aggregate", "SELECT id FROM orders ORDER BY sum(id) + 1"),
+    ("window_function", "SELECT id FROM orders ORDER BY (row_number() OVER ())"),
     ("other", "WITH a AS (SELECT id FROM orders ORDER BY id LIMIT 1) SELECT * FROM a"),
 ])
 def test_shape_reason(tmp_path, reason, sql):

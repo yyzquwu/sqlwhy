@@ -60,11 +60,11 @@ When an audit query falls outside the supported scope, `run_checks` raises `Chec
 
 ## Report ordering (unreleased since 2.0.0)
 
-Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references, aliases, one-based positions and `ALL` and applies direction and NULL placement. Ordering adds no trace stage. Audit examples still follow source-key order.
+Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. Unary plus, including `+1` and `+id`, is an unsupported expression. Ordering adds no trace stage. Audit examples still follow source-key order.
 
-Standalone traces evaluate the full ordered query before tracing a key. An alias, position or `ALL` can require a failing conversion even on a different key. A native execution failure is an error, never a completed trace or audit.
+Standalone ordered traces pay for the full report and sort on every call, even for one key. An alias, position or `ALL` can require a failing conversion on a different key. Binding errors retain DuckDB's diagnostics. If full-report execution fails, Python and the trace CLI report “The whole ordered report must run before one key can be traced. It failed. Run the report or sqlwhy audit to see the cause.” Audit and check retain DuckDB's execution diagnostics, which can include values and SQL. Agent JSON and MCP keep their count-only error contract.
 
-Explicit computed sort keys and `COLLATE` report `expression`, with the existing `aggregate` and `window_function` reasons for recognized aggregates and windows. `DISTINCT ON` reports `distinct`. `LIMIT`, `OFFSET`, `FETCH` and `QUALIFY` report `other` when they are the only unsupported clause.
+For nested sort expressions the first unsupported node in breadth-first traversal determines the reason. For example, `abs(sum(id))` reports `expression` at `abs`, `sum(id) + 1` reports `aggregate` at `sum`, and `sum(id) OVER ()` reports `window_function` at the window. Other computed sort keys and `COLLATE` report `expression`. `DISTINCT ON` reports `distinct`. `LIMIT`, `OFFSET`, `FETCH` and `QUALIFY` report `other` when they are the only unsupported clause.
 
 ## Python
 

@@ -372,7 +372,14 @@ def _trace_chain(connection, chain, key, value, prepared):
 def _evaluate_ordered_report(connection, statement):
     # An alias, position or ALL can force a fallible projection on another key.
     # Evaluate the original report before tracing just the requested key.
-    connection.execute(f"SELECT count(COLUMNS(*)) FROM ({statement}\n) AS report").fetchone()
+    try:
+        connection.execute(f"SELECT count(COLUMNS(*)) FROM ({statement}\n) AS report").fetchone()
+        return
+    except duckdb.Error as err:
+        error_type = type(err)
+    # Raise outside the handler so even __context__ cannot reveal another row.
+    raise error_type("The whole ordered report must run before one key can be traced. "
+                     "It failed. Run the report or sqlwhy audit to see the cause.")
 
 
 def trace_row(connection, sql: str, key: str, value) -> dict:
@@ -383,12 +390,14 @@ def trace_row(connection, sql: str, key: str, value) -> dict:
     steps = parse_chain(sql, connection=connection)
     if steps is not None:
         chain = _bind_chain(connection, steps, key)
-        if any(step.query.ordered for step in steps):
+        if any(step.query.order_start is not None for step in steps):
             _evaluate_ordered_report(connection, steps[-1].statement_sql)
         return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain))
     plan = parse_query(sql, connection=connection)
     key_col = _key_column(plan, key)
-    if plan.ordered:
+    if plan.order_start is not None:
+        # As in _bind_chain, surface binding errors before reading any rows.
+        connection.execute(f"DESCRIBE {plan.statement_sql}")
         _evaluate_ordered_report(connection, plan.statement_sql)
     else:
         connection.execute(f"EXPLAIN {plan.sql}")
