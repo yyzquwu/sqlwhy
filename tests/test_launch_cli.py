@@ -50,10 +50,10 @@ def test_ordered_trace_protects_other_rows_but_audit_and_check_keep_errors(tmp_p
     for args in (["audit", report.name, *inputs, "--key", "id", "--expect-rows", "1"],
                  ["check", "sqlwhy.toml", "--json"]):
         report.write_text(sql)
-        native = cli_error(args, capsys)
-        assert "PRIVATE_BAD" in native and "PRIVATE_LITERAL" in native
+        native = cli_error(args, capsys).split("\n\nLINE ", 1)[0]
+        assert "Conversion Error" in native and "PRIVATE_BAD" in native
         report.write_text(sql + " ORDER BY n")
-        assert cli_error(args, capsys) == native
+        assert cli_error(args, capsys).split("\n\nLINE ", 1)[0] == native
     error = cli_error(trace, capsys)
     assert "PRIVATE" not in error and "SELECT" not in error
     assert error.endswith("error: The whole ordered report must run before one key can be traced. "

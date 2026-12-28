@@ -50,7 +50,7 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 
 ## Agent errors
 
-When an audit query falls outside the supported scope, `run_checks` raises `CheckError` with a fixed `reason` code. The JSON error includes `reason` alongside `retry`. MCP includes the code and a fixed hint.
+Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. The JSON error includes `reason` alongside `retry`. MCP includes the code and a fixed hint.
 
 - `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. DuckDB aggregates the parser does not recognize, such as `product`, also report `expression` unless they have a `FILTER` clause.
 - `aggregate` covers aggregates the parser recognizes and any call with `FILTER`.

@@ -75,6 +75,14 @@ def test_order_cannot_hide_projection_failure_on_another_key(order, cte):
         assert caught.value.__cause__ is caught.value.__context__ is None
 
 
+def test_ordered_trace_evaluates_projections_even_with_a_count_macro():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE orders AS SELECT 1 id, 'bad' code")
+        con.execute("CREATE MACRO count(x) AS 1")
+        with pytest.raises(duckdb.ConversionException, match="whole ordered report"):
+            trace_row(con, "SELECT id, CAST(code AS INT) FROM orders ORDER BY id", "id", 1)
+
+
 def test_duckdb_binds_qualified_and_parenthesized_sort_keys():
     with duckdb.connect() as con:
         con.execute("CREATE TABLE orders AS FROM (VALUES (2), (1)) t(id)")

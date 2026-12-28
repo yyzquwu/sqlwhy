@@ -58,15 +58,7 @@ class Query:
     where_expr: exp.Expr | None
     base_qualified: bool = False
     right_qualified: bool = False
-    order_start: int | None = None
-
-    @property
-    def audit_sql(self):
-        # Keep the sort off DuckDB's source line for projection/filter errors.
-        if self.order_start is None:
-            return self.statement_sql
-        before = self.statement_sql[:self.order_start].rstrip(" \t")
-        return before + "\n" + self.statement_sql[self.order_start:]
+    ordered: bool = False
 
 
 def _render(node: exp.Expr) -> str:
@@ -275,7 +267,7 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
     right_sql = _render(right) if right else None
     return Query(
         sql=sql, statement_sql=sql[:tokens[-1].end + 1], projections=tuple(stmt.expressions),
-        order_start=tokens[end].start if order else None,
+        ordered=bool(order),
         base_sql=_render(base), base_alias=base.alias_or_name, base_name=base.name,
         join_sql=f"{kind.upper()} JOIN {right_sql} ON {on_sql}" if kind else None,
         right_sql=right_sql, right_alias=right.alias_or_name if right else None,
