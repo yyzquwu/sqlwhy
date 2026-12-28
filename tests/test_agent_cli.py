@@ -59,6 +59,23 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(json.loads(reply.stderr), dict(schema_version=1, error=str(error),
                                                        retry=error.retry, reason=error.reason))
 
+    def ordered_errors(self):
+        self.sql.with_name("orders.csv").write_text(
+            "id,primary_payment_id,s\n41,102,1\n42,,marker_bad\n")
+        yield "SELECT o.id, CAST(s AS INT) AS n FROM orders o WHERE s <> 'marker_literal' ORDER BY n", None
+        yield "SELECT o.id FROM orders o WHERE id <> 41 ORDER BY +o.id", "expression"
+
+    def test_ordered_errors(self):
+        for sql, reason in self.ordered_errors():
+            self.sql.write_text(sql)
+            reply = subprocess.run([*CMD, *self.scope, "--call", TOOL], input=b'{"names":["after"]}',
+                                   capture_output=True, timeout=60)
+            self.assertEqual((reply.returncode, reply.stdout), (2, b""))
+            self.assertNotIn(b"marker_", reply.stderr)
+            failure = json.loads(reply.stderr)
+            self.assertEqual(failure.get("reason"), reason)
+            self.assertEqual(failure["retry"], {"names": ["after"], "limit": 3})
+
     def unsupported_query(self):
         self.sql.write_text("EXPLAIN SELECT id FROM orders WHERE id = 'private_literal'")
 
@@ -148,6 +165,14 @@ class AgentCliTests(unittest.TestCase):
                 self.assertIn("Reason: expression. The audit cannot trace this expression.", message)
                 self.assertIn("The user can configure a diff of saved outputs.", message)
                 self.assertEqual(json.loads(message.split("Retry with ")[1]), {"names": ["after"], "limit": 3})
+                for sql, reason in self.ordered_errors():
+                    self.sql.write_text(sql)
+                    failure = await client.call_tool(TOOL, {"names": ["after"]})
+                    self.assertTrue(failure.isError)
+                    self.assertIsNone(failure.structuredContent)
+                    self.assertNotIn("marker_", str(failure))
+                    message = failure.content[0].text
+                    self.assertIn("Reason: expression." if reason else "Cannot execute checks", message)
         logs.seek(0)
         output = logs.read()
         self.assertNotIn("private_literal", output)

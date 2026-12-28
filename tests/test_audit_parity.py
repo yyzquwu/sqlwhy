@@ -31,6 +31,73 @@ def assert_parity(con, sql, key, source_sql, report_key, expected_rows):
     return result
 
 
+@pytest.mark.parametrize("order", ['"order by" DESC NULLS FIRST, 1', "ALL DESC", "2 NULLS LAST"])
+def test_order_changes_neither_counts_nor_evidence(order):
+    base = """SELECT o.id, p.status AS "order by" FROM orders o
+              LEFT JOIN payments p ON o.id = p.order_id"""
+    report = """SELECT * FROM joined WHERE "order by" <> 'ORDER BY'"""
+    plain = f"WITH joined AS ({base}) {report}"
+    ordered = f"WITH joined AS ({base} ORDER BY o.id) {report} /* ORDER BY */ ORDER BY {order}"
+    with open_demo("flat-counts") as con:
+        result = assert_parity(con, ordered, "o.id", "SELECT id FROM orders", "id", 1)
+        assert result == audit_rows(con, plain, "o.id", 1)
+
+
+def test_plain_order_preserves_filter_and_binds_hidden_sort_key():
+    sql = "SELECT id FROM orders WHERE id = 17"
+    with open_demo("date-boundary") as con:
+        ordered = sql + " ORDER /* direction */ BY orders.created_at DESC; -- end"
+        assert trace_row(con, ordered, "id", 17) == trace_row(con, sql, "id", 17)
+        assert audit_rows(con, ordered, "id", 1) == audit_rows(con, sql, "id", 1)
+        for run in (audit_rows, trace_row):
+            with pytest.raises(duckdb.BinderException):
+                run(con, sql + " ORDER BY missing", "id", 1)
+
+
+@pytest.mark.parametrize("order", ["n", "2", "ALL"])
+@pytest.mark.parametrize("cte", [False, True])
+def test_order_cannot_hide_projection_failure_on_another_key(order, cte):
+    sql = f"SELECT id, CAST(code AS INT) AS n FROM orders ORDER BY {order}"
+    if cte:
+        sql = f"WITH kept AS ({sql}) SELECT id FROM kept"
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE orders AS FROM (VALUES (1, '1'), (2, 'bad')) t(id, code)")
+        with pytest.raises(duckdb.ConversionException):
+            con.execute(sql).fetchall()
+        with pytest.raises(duckdb.ConversionException, match="bad"):
+            audit_rows(con, sql, "id", 1)
+        with pytest.raises(duckdb.ConversionException) as caught:
+            trace_row(con, sql, "id", 1)
+        assert str(caught.value) == (
+            "The whole ordered report must run before one key can be traced. "
+            "It failed. Run the report or sqlwhy audit to see the cause."
+        )
+        assert caught.value.__cause__ is caught.value.__context__ is None
+
+
+def test_ordered_trace_evaluates_projections_even_with_a_count_macro():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE orders AS SELECT 1 id, 'bad' code")
+        con.execute("CREATE MACRO count(x) AS 1")
+        with pytest.raises(duckdb.ConversionException, match="whole ordered report"):
+            trace_row(con, "SELECT id, CAST(code AS INT) FROM orders ORDER BY id", "id", 1)
+
+
+def test_duckdb_binds_qualified_and_parenthesized_sort_keys():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE orders AS FROM (VALUES (2), (1)) t(id)")
+        base = "SELECT id FROM orders"
+        for key in ("main.orders.id", "(id)", "((1))", '(main."orders".id)', "id /* + */"):
+            sql = f"{base} ORDER BY {key}"
+            assert con.execute(sql).fetchall() == [(1,), (2,)]
+            assert audit_rows(con, sql, "id", 1) == audit_rows(con, base, "id", 1)
+            assert trace_row(con, sql, "id", 1) == trace_row(con, base, "id", 1)
+        for key, error in [("(99)", "ORDER term out of range"), ("main.orders.missing", "missing")]:
+            for run in (trace_row, audit_rows):
+                with pytest.raises(duckdb.BinderException, match=error):
+                    run(con, f"{base} ORDER BY {key}", "id", 1)
+
+
 def test_grain_catches_flat_counts_and_passes_after_both_fixes():
     sql = DEMOS["flat-counts"][1]
     with open_demo("flat-counts") as con:
