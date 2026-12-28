@@ -3,7 +3,7 @@
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Context, Decimal, InvalidOperation
 
 import duckdb
@@ -262,6 +262,10 @@ def _temporal_parameter(connection, key_type, value):
     for fraction in re.findall(r"\.([0-9.]*)", text):
         if "." in fraction or fraction[6:].strip("0"):
             raise ValueError(error)
+    # DuckDB can bind a pandas timestamp's underlying placeholder year.
+    if isinstance(value, date) and (value.year < 1 or value.year > 9999):
+        if not isinstance(value, datetime) or value.utcoffset() is None:
+            value = text
     if key_type.id == "date":
         # DATE ignores the suffix after year, month and day, even a zone.
         parts = re.split(r"\d+", text, maxsplit=3)

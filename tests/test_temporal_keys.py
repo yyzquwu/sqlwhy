@@ -156,6 +156,27 @@ def test_calendar_subclasses(con):
         trace_row(con, sql, "k", Nanos(2024, 2, 29, 12, 34, 56, 1))
 
 
+@pytest.mark.parametrize("kind", ["DATE", "TIMESTAMP"])
+def test_extended_year_uses_iso_text(con, kind):
+    class ExtendedStamp(datetime):
+        # Like pandas, expose a different year from the underlying datetime.
+        year = 10000
+
+        def isoformat(self):
+            return f"{self.year:04d}-01-01T00:00:00"
+
+    target = ExtendedStamp(1972, 1, 1)
+    con.execute(f"CREATE TABLE t AS SELECT make_date(y, 1, 1)::{kind} k, y "
+                "FROM (VALUES (-1), (0), (10000), (70000), (1972)) years(y)")
+    for year in (-1, 0, 10000, 70000):
+        target.year = year
+        sql = f"SELECT k FROM t WHERE y = {year}"
+        assert trace_row(con, sql, "k", target)["output_rows"] == 1
+    target.isoformat = lambda: "unreadable"
+    with pytest.raises(duckdb.ConversionException):
+        trace_row(con, "SELECT k FROM t", "k", target)
+
+
 def test_cli_and_agent(tmp_path, capsys):
     db = tmp_path / "test.duckdb"
     with duckdb.connect(str(db)) as c:
