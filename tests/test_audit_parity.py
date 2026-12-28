@@ -31,6 +31,41 @@ def assert_parity(con, sql, key, source_sql, report_key, expected_rows):
     return result
 
 
+@pytest.mark.parametrize("order", ['"order by" DESC NULLS FIRST, 1', "ALL DESC", "2 NULLS LAST"])
+def test_order_changes_neither_counts_nor_evidence(order):
+    base = """SELECT o.id, p.status AS "order by" FROM orders o
+              LEFT JOIN payments p ON o.id = p.order_id"""
+    report = """SELECT * FROM joined WHERE "order by" <> 'ORDER BY'"""
+    plain = f"WITH joined AS ({base}) {report}"
+    ordered = f"WITH joined AS ({base} ORDER BY o.id) {report} /* ORDER BY */ ORDER BY {order}"
+    with open_demo("flat-counts") as con:
+        result = assert_parity(con, ordered, "o.id", "SELECT id FROM orders", "id", 1)
+        assert result == audit_rows(con, plain, "o.id", 1)
+
+
+def test_plain_order_preserves_filter_and_binds_hidden_sort_key():
+    sql = "SELECT id FROM orders WHERE id = 17"
+    with open_demo("date-boundary") as con:
+        ordered = sql + " ORDER /* direction */ BY orders.created_at DESC; -- end"
+        assert trace_row(con, ordered, "id", 17) == trace_row(con, sql, "id", 17)
+        assert audit_rows(con, ordered, "id", 1) == audit_rows(con, sql, "id", 1)
+        for run in (audit_rows, trace_row):
+            with pytest.raises(duckdb.BinderException):
+                run(con, sql + " ORDER BY missing", "id", 1)
+
+
+@pytest.mark.parametrize("order", ["n", "2", "ALL"])
+def test_order_cannot_hide_projection_failure_on_another_key(order):
+    sql = f"SELECT id, CAST(code AS INT) AS n FROM orders ORDER BY {order}"
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE orders AS FROM (VALUES (1, '1'), (2, 'bad')) t(id, code)")
+        with pytest.raises(duckdb.ConversionException):
+            con.execute(sql).fetchall()
+        for run in (audit_rows, trace_row):
+            with pytest.raises(duckdb.ConversionException):
+                run(con, sql, "id", 1)
+
+
 def test_grain_catches_flat_counts_and_passes_after_both_fixes():
     sql = DEMOS["flat-counts"][1]
     with open_demo("flat-counts") as con:

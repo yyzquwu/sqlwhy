@@ -369,6 +369,12 @@ def _trace_chain(connection, chain, key, value, prepared):
     return _trace_result(key, value, stages)
 
 
+def _evaluate_ordered_report(connection, statement):
+    # An alias, position or ALL can force a fallible projection on another key.
+    # Evaluate the original report before tracing just the requested key.
+    connection.execute(f"SELECT count(COLUMNS(*)) FROM ({statement}\n) AS report").fetchone()
+
+
 def trace_row(connection, sql: str, key: str, value) -> dict:
     """Return source, join, and filter evidence for all rows with the source key.
 
@@ -377,8 +383,13 @@ def trace_row(connection, sql: str, key: str, value) -> dict:
     steps = parse_chain(sql, connection=connection)
     if steps is not None:
         chain = _bind_chain(connection, steps, key)
+        if any(step.query.ordered for step in steps):
+            _evaluate_ordered_report(connection, steps[-1].statement_sql)
         return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain))
     plan = parse_query(sql, connection=connection)
     key_col = _key_column(plan, key)
-    connection.execute(f"EXPLAIN {plan.sql}")
+    if plan.ordered:
+        _evaluate_ordered_report(connection, plan.statement_sql)
+    else:
+        connection.execute(f"EXPLAIN {plan.sql}")
     return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan, key_col))

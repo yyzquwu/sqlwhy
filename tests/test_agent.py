@@ -37,6 +37,16 @@ def test_demo_one_snapshot(monkeypatch):
     assert report["checks"][0]["result"]["source_keys"] == 2
 
 
+def test_ordered_suite_matches_unordered(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    expected = run_checks(cfg)
+    for name in ("cte_report.sql", "cte_broken.sql"):
+        report = folder / name
+        report.write_text(report.read_text() + "\nORDER BY 1 DESC")
+    assert run_checks(cfg) == expected
+
+
 def test_cte_fanout_and_filter(tmp_path):
     cfg = copytree(DEMO.parent, tmp_path / "audit") / DEMO.name
     cfg.write_text(cfg.read_text().replace("cte_report.sql", "cte_broken.sql").replace("../orders", "orders"))
@@ -365,6 +375,17 @@ def test_bounded_stages_and_project(tmp_path):
     ("cte", "WITH a AS (SELECT o.id FROM orders o) SELECT id FROM orders"),
     ("source", "SELECT * FROM (SELECT id FROM orders) o"),
     ("other", "SELECT id FROM orders LIMIT 1"),
+    ("other", "SELECT id FROM orders ORDER BY id LIMIT 1"),
+    ("other", "SELECT id FROM orders ORDER BY id OFFSET 1"),
+    ("other", "SELECT id FROM orders ORDER BY id FETCH FIRST 1 ROW ONLY"),
+    ("other", "SELECT id FROM orders QUALIFY row_number() OVER () = 1 ORDER BY id"),
+    ("distinct", "SELECT DISTINCT ON (id) id FROM orders ORDER BY id"),
+    ("window_function", "SELECT id FROM orders ORDER BY row_number() OVER ()"),
+    ("aggregate", "SELECT id FROM orders ORDER BY sum(id)"),
+    ("expression", "SELECT id FROM orders ORDER BY CAST(id AS INTEGER)"),
+    ("expression", "SELECT id FROM orders ORDER BY id COLLATE nocase"),
+    ("expression", "SELECT id FROM orders ORDER BY id, unnest([1, 2])"),
+    ("other", "WITH a AS (SELECT id FROM orders ORDER BY id LIMIT 1) SELECT * FROM a"),
 ])
 def test_shape_reason(tmp_path, reason, sql):
     folder = copytree(DEMO.parent, tmp_path / "audit")

@@ -58,6 +58,14 @@ When an audit query falls outside the supported scope, `run_checks` raises `Chec
 - Other specific limits use `distinct`, `group_by`, `set_operation`, `multiple_joins`, `join_type`, `join_condition`, `key_projection`, `cte` or `source`.
 - `other` covers unsupported shapes without a specific code.
 
+## Report ordering (unreleased since 2.0.0)
+
+Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references, aliases, one-based positions and `ALL` and applies direction and NULL placement. Ordering adds no trace stage. Audit examples still follow source-key order.
+
+Standalone traces evaluate the full ordered query before tracing a key. An alias, position or `ALL` can require a failing conversion even on a different key. A native execution failure is an error, never a completed trace or audit.
+
+Explicit computed sort keys and `COLLATE` report `expression`, with the existing `aggregate` and `window_function` reasons for recognized aggregates and windows. `DISTINCT ON` reports `distinct`. `LIMIT`, `OFFSET`, `FETCH` and `QUALIFY` report `other` when they are the only unsupported clause.
+
 ## Python
 
 Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB and UUID. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.

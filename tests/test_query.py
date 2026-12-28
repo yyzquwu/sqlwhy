@@ -71,7 +71,7 @@ def test_predicate_retains_duckdb_list_membership_and_comments():
     ("SELECT count(*) FROM t", "aggregate"),
     ("SELECT row_number() OVER () FROM t", "window"),
     ("SELECT id FROM t GROUP BY id", "GROUP"),
-    ("SELECT * FROM t ORDER BY id", "ORDER"),
+    ("SELECT * FROM t ORDER BY id + 1", "ORDER"),
     ("SELECT * FROM t LIMIT 10", "LIMIT"),
     ("SELECT * FROM t OFFSET 1", "OFFSET"),
     ("SELECT * FROM t USING SAMPLE 1 ROWS", "SAMPLE"),
