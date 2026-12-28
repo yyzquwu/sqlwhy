@@ -33,6 +33,35 @@ def cli_error(args, capsys):
     return output.err
 
 
+def test_ordered_trace_protects_other_rows_but_audit_and_check_keep_errors(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("t.csv").write_text("id,s\n81001,1\n81002,PRIVATE_BAD\n")
+    Path("sqlwhy.toml").write_text(
+        'version = 1\n[tables]\nt = "t.csv"\n'
+        '[[checks]]\nname = "Report grain"\ntype = "audit"\nsql = "report.sql"\nkey = "id"\nexpect_rows = 1\n'
+    )
+    inputs = ["--table", "t=t.csv", "--json"]
+    report = Path("report.sql")
+    sql = "SELECT id, CAST(s AS INT) AS n FROM t WHERE s <> 'PRIVATE_LITERAL'"
+    trace = [report.name, *inputs, "--trace", "id=81001"]
+    report.write_text(sql)
+    assert main(trace) == 0
+    capsys.readouterr()
+    for args in (["audit", report.name, *inputs, "--key", "id", "--expect-rows", "1"],
+                 ["check", "sqlwhy.toml", "--json"]):
+        report.write_text(sql)
+        native = cli_error(args, capsys).split("\n\nLINE ", 1)[0]
+        assert "Conversion Error" in native and "PRIVATE_BAD" in native
+        report.write_text(sql + " ORDER BY n")
+        assert cli_error(args, capsys).split("\n\nLINE ", 1)[0] == native
+    error = cli_error(trace, capsys)
+    assert "PRIVATE" not in error and "SELECT" not in error
+    assert error.endswith("error: The whole ordered report must run before one key can be traced. "
+                          "It failed. Run the report or sqlwhy audit to see the cause.\n")
+    report.write_text(sql + " ORDER BY (99)")
+    assert "ORDER term out of range" in cli_error(trace, capsys)
+
+
 def test_top_level_help_lists_and_exemplifies_each_command(capsys):
     with pytest.raises(SystemExit) as err:
         main(["--help"])

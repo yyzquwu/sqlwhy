@@ -54,7 +54,7 @@ def test_plain_select_is_left_to_legacy_parser():
 
 @pytest.mark.parametrize("run", [trace_row, audit_rows])
 def test_rejects_late_unsupported_clauses_before_database_access(run):
-    sql = "WITH kept AS (SELECT id FROM products) SELECT id FROM kept ORDER BY id"
+    sql = "WITH kept AS (SELECT id FROM products) SELECT id FROM kept ORDER BY CAST(id AS INT)"
     with pytest.raises(ValueError, match="Final SELECT.*ORDER"):
         run(object(), sql, "id", 1)
 

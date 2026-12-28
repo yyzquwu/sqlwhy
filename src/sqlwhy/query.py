@@ -58,6 +58,15 @@ class Query:
     where_expr: exp.Expr | None
     base_qualified: bool = False
     right_qualified: bool = False
+    order_start: int | None = None
+
+    @property
+    def trace_sql(self):
+        if self.order_start is None:
+            return self.sql
+        # The validated sort ends at the last statement token. Keep trailing
+        # comments and the original line endings outside that span.
+        return self.sql[:self.order_start] + self.sql[len(self.statement_sql):]
 
 
 def _render(node: exp.Expr) -> str:
@@ -133,6 +142,20 @@ def _check_on(node):
         raise UnsupportedSQLShape(_ON_ERROR, reason="join_condition")
 
 
+def _check_order(order, sql):
+    for term in order.expressions:
+        key = _unparen(term.this)
+        if isinstance(key, exp.Column) and all(isinstance(part, exp.Identifier) for part in key.parts):
+            continue
+        if isinstance(key, exp.Literal) and key.is_int:
+            continue
+        if isinstance(key, exp.Var) and key.name.upper() == "ALL" and len(order.expressions) == 1:
+            continue
+        # Preserve specific reasons for window functions and aggregates.
+        _scalar(key, "ORDER BY", sql)
+        raise UnsupportedSQLShape("ORDER BY requires columns, aliases, positions or ALL", reason="expression")
+
+
 def parse_query(sql: str, *, connection=None, prefix="") -> Query:
     """Extract one SELECT while preserving the original ON and WHERE semantics."""
     try:
@@ -156,7 +179,7 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
         raise error_type("Expected a plain SELECT statement")
     if tokens[0].token_type != TT.SELECT:
         raise UnsupportedSQLShape("Expected a plain SELECT statement")
-    extra = _extra(stmt, {"from_", "joins", "expressions", "where"})
+    extra = _extra(stmt, {"from_", "joins", "expressions", "where", "order"})
     if extra:
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason)
@@ -219,9 +242,16 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
             raise UnsupportedSQLShape("WHERE may not reference an unqualified SELECT alias")
         where_columns = tuple(dict.fromkeys(map(_render, cols)))
 
+    order = stmt.args.get("order")
+    if order:
+        _check_order(order, sql)
+
     # A two-part name can bind to a STRUCT field or a table alias. Ask DuckDB
     # only after validating the SELECT, and use DESCRIBE so no rows are read.
     for col in stmt.find_all(exp.Column):
+        # Sort keys stay in the original report and are bound only by DuckDB.
+        if order and col.find_ancestor(exp.Order) is order:
+            continue
         if col.table and col.table.translate(_FOLD) not in names:
             if connection is not None:
                 try:
@@ -234,13 +264,18 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
     last_table = right or base
     last_end = max(part.meta["end"] for part in last_table.find_all(exp.Identifier))
     start = next((i for i, t in enumerate(tokens) if t.start > last_end), len(tokens))
-    stop = next((i for i in range(start, len(tokens))
-                 if tokens[i].token_type == TT.WHERE and tokens[i - 1].token_type != TT.DOT), len(tokens))
+    end = next((i for i in range(start, len(tokens)) if tokens[i].token_type == TT.ORDER_BY), len(tokens))
+    # SQLGlot drops unary plus. DuckDB treats +1 as a constant, not a position.
+    if any(t.token_type == TT.PLUS for t in tokens[end:]):
+        raise UnsupportedSQLShape("ORDER BY does not support unary plus", reason="expression")
+    stop = next((i for i in range(start, end)
+                 if tokens[i].token_type == TT.WHERE and tokens[i - 1].token_type != TT.DOT), end)
     on_sql = sql[tokens[start + 1].start:tokens[stop - 1].end + 1] if join else None
-    where_sql = sql[tokens[stop + 1].start:tokens[-1].end + 1] if where else None
+    where_sql = sql[tokens[stop + 1].start:tokens[end - 1].end + 1] if where else None
     right_sql = _render(right) if right else None
     return Query(
         sql=sql, statement_sql=sql[:tokens[-1].end + 1], projections=tuple(stmt.expressions),
+        order_start=tokens[end].start if order else None,
         base_sql=_render(base), base_alias=base.alias_or_name, base_name=base.name,
         join_sql=f"{kind.upper()} JOIN {right_sql} ON {on_sql}" if kind else None,
         right_sql=right_sql, right_alias=right.alias_or_name if right else None,

@@ -50,13 +50,21 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 
 ## Agent errors
 
-When an audit query falls outside the supported scope, `run_checks` raises `CheckError` with a fixed `reason` code. The JSON error includes `reason` alongside `retry`. MCP includes the code and a fixed hint.
+Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. The JSON error includes `reason` alongside `retry`. MCP includes the code and a fixed hint.
 
 - `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. DuckDB aggregates the parser does not recognize, such as `product`, also report `expression` unless they have a `FILTER` clause.
 - `aggregate` covers aggregates the parser recognizes and any call with `FILTER`.
 - `window_function` covers window functions and named window definitions, even when unused.
 - Other specific limits use `distinct`, `group_by`, `set_operation`, `multiple_joins`, `join_type`, `join_condition`, `key_projection`, `cte` or `source`.
 - `other` covers unsupported shapes without a specific code.
+
+## Report ordering (unreleased since 2.0.0)
+
+Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. Unary plus, including `+1` and `+id`, is an unsupported expression. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
+
+Standalone ordered traces pay for the full report and sort on every call, even for one key. An alias, position or `ALL` can require a failing conversion on a different key. Binding errors retain DuckDB's diagnostics. If full-report execution fails, Python and the trace CLI report “The whole ordered report must run before one key can be traced. It failed. Run the report or sqlwhy audit to see the cause.” Audit and check retain DuckDB's execution diagnostics, which can include values and SQL. Agent JSON and MCP keep their count-only error contract.
+
+For nested sort expressions the first unsupported node in breadth-first traversal determines the reason. For example, `abs(sum(id))` reports `expression` at `abs`, `sum(id) + 1` reports `aggregate` at `sum`, and `sum(id) OVER ()` reports `window_function` at the window. Other computed sort keys and `COLLATE` report `expression`. `DISTINCT ON` reports `distinct`. `LIMIT`, `OFFSET`, `FETCH` and `QUALIFY` report `other` when they are the only unsupported clause.
 
 ## Python
 
