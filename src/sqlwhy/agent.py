@@ -6,6 +6,7 @@ from threading import get_ident
 
 import duckdb
 
+from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
 from .query import UnsupportedSQLShape
 
@@ -125,7 +126,7 @@ def run_checks(project, names=None, *, limit=3) -> dict:
         for name, kind, args in checks:
             if kind == "audit":
                 try:
-                    args["sql"] = args["sql"].read_text(encoding="utf-8-sig")
+                    args["sql"] = load_sql(args["sql"])
                     args["_sample_inputs"] = False
                 except (OSError, ValueError) as err:
                     raise _CheckFailure(name, err) from err

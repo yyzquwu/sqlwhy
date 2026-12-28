@@ -7,7 +7,7 @@ import duckdb
 
 from .audit import audit_rows
 from .diff import diff_rows
-from .files import TABLE_NAME, open_db, open_tables
+from .files import TABLE_NAME, load_sql, open_db, open_tables
 from .query import UnsupportedSQLShape
 
 
@@ -58,7 +58,7 @@ def _load_checks(items, root, read_sql):
                 if type(n) is not int or n < 0:
                     raise ValueError("expect_rows must be a nonnegative integer.")
                 file = root / _text(row["sql"], "sql")
-                sql = file.read_text(encoding="utf-8-sig") if read_sql else file
+                sql = load_sql(file) if read_sql else file
                 args = dict(sql=sql, key=_text(row["key"], "key"), expected_rows=n)
             elif kind == "diff":
                 _fields(row, (*common, "before", "after"), ("after_key", "value"))

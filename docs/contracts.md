@@ -17,6 +17,8 @@ Exit 0 means completion with the supplied expectations met. Exit 2 means the com
 
 Use `version = 1` and exactly one input source: `database = "path.duckdb"` or a `[tables]` map of simple table names to CSV or Parquet paths. Paths to data and SQL are relative to the suite file. Check names must be unique. Unsupported fields are errors.
 
+Explicit CSV and Parquet inputs (`[tables]` and `--table`) now use only columns stored in the file. A directory such as `id=1` no longer overrides a stored `id` or supplies a missing one. If a check relied on a path-only column, include that column in the file.
+
 | Check type | Required fields beyond `name` and `type` | Optional fields |
 | --- | --- | --- |
 | `audit` | `sql`, `key`, `expect_rows` | — |

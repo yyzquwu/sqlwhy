@@ -12,7 +12,7 @@ from .audit import audit_rows
 from .demo import DEMOS, open_demo, trace_flat_counts
 from .diff import diff_rows
 from .engine import trace_row
-from .files import open_db, open_tables
+from .files import load_sql, open_db, open_tables
 from .project import check_project
 from .query import UnsupportedSQLShape
 
@@ -262,7 +262,7 @@ def main(argv=None):
             con = open_demo(args.name)
         else:
             if command != "diff":
-                sql = args.sql_file.read_text(encoding="utf-8-sig")
+                sql = load_sql(args.sql_file)
             con = open_db(args.db) if args.db else open_tables(args.table)
         with con:
             con.execute("BEGIN TRANSACTION READ ONLY")
