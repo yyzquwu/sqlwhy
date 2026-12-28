@@ -91,3 +91,50 @@ expect_rows = 1
         assert stage["clause"] == clause
         if cte:
             assert stage["cte"] == "filtered"
+
+
+@pytest.mark.parametrize("mode", ["trace", "audit", "check", "markdown"])
+def test_terminal_controls_in_evidence(tmp_path, mode):
+    (tmp_path / "t.csv").write_bytes(b"id\n1\n")
+    cte = "step\rlabel\x1b"
+    clause = "WHERE 'abcdefghij\rPASS\x1b[2J\x07\x08\x1f\x7f\x85\x9b' = 'x'\r\n\tAND id = 1\nAND id > 0"
+    sql = f'WITH "{cte}" AS (SELECT id FROM t {clause}) SELECT id FROM "{cte}"'
+    (tmp_path / "report.sql").write_bytes(sql.encode())
+    (tmp_path / "suite.toml").write_text(r'''version = 1
+[tables]
+t = "t.csv"
+[[checks]]
+name = "rows\r\u001B\u009B"
+type = "audit"
+sql = "report.sql"
+key = "t.id"
+expect_rows = 1
+''')
+    args = {
+        "trace": ["report.sql", "--table", "t=t.csv", "--trace", "t.id=1"],
+        "audit": ["audit", "report.sql", "--table", "t=t.csv", "--key", "t.id", "--expect-rows", "1"],
+        "check": ["check", "suite.toml"],
+        "markdown": ["check", "suite.toml", "--markdown"],
+    }[mode]
+
+    def run(*flags):
+        proc = subprocess.run([sys.executable, "-m", "sqlwhy", *args, *flags],
+                              cwd=tmp_path, capture_output=True, timeout=60)
+        assert proc.returncode == (0 if mode == "trace" else 1), proc.stderr
+        return proc.stdout
+
+    out = run().replace(b"\r\n", b"\n")
+    assert all(byte in (9, 10) or 32 <= byte < 127 for byte in out.replace("·".encode(), b""))
+    if mode in ("check", "markdown"):
+        assert rb"rows\r\x1b\x9b" in out
+    if mode == "markdown":
+        return
+    assert rb"[step\rlabel\x1b] WHERE 'abcdefghij\rPASS\x1b[2J\x07\x08\x1f\x7f\x85\x9b' = 'x'" in out
+    assert b"\n\tAND id = 1\nAND id > 0" in out
+
+    report = json.loads(run("--json"))
+    if mode == "check":
+        report = report["checks"][0]["result"]
+    trace = report if mode == "trace" else report["examples"][0]
+    stage = trace["stages"][-1]
+    assert (stage["cte"], stage["clause"]) == (cte, clause)

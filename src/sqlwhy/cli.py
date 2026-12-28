@@ -125,14 +125,29 @@ def _parser(command):
     return parser
 
 
+_CONTROL_ESCAPES = {
+    code: f"\\x{code:02x}"
+    for code in (*range(32), *range(127, 160))
+    if code not in (9, 10)
+}
+_CONTROL_ESCAPES[13] = r"\r"
+
+
+def _display(text):
+    """Keep line breaks and tabs readable without allowing terminal control sequences."""
+    return text.replace("\r\n", "\n").translate(_CONTROL_ESCAPES)
+
+
 def _literal(value):
-    return "NULL" if value is None else json.dumps(value, ensure_ascii=False, default=str)
+    return "NULL" if value is None else _display(json.dumps(value, ensure_ascii=False, default=str))
 
 
 def _clause(stage):
+    clause = stage["clause"]
     if "cte" in stage:
-        return f"[{stage['cte'] if stage['cte'] is not None else 'final SELECT'}] {stage['clause']}"
-    return stage["clause"]
+        label = stage["cte"] if stage["cte"] is not None else "final SELECT"
+        clause = f"[{label}] {clause}"
+    return _display(clause)
 
 
 def _show_stage(stage):
@@ -140,16 +155,16 @@ def _show_stage(stage):
     if stage["before"] is not None:
         count = f"{stage['before']} -> {count}"
     print(f"  {_clause(stage)}  [{count}]")
-    print(f"    {stage['detail']}")
+    print(f"    {_display(stage['detail'])}")
     for sample in stage.get("samples", ()):
-        inputs = ", ".join(f"{key} = {_literal(val)}" for key, val in sample["inputs"].items())
+        inputs = ", ".join(f"{_display(key)} = {_literal(val)}" for key, val in sample["inputs"].items())
         if inputs:
             print(f"    {sample['outcome']} with {inputs}")
 
 
 def _show(result):
     target = result["target"]
-    print(f"Tracing {target['key']} = {_literal(target['value'])}")
+    print(f"Tracing {_display(target['key'])} = {_literal(target['value'])}")
     for stage in result["stages"]:
         _show_stage(stage)
     print(f"Result  {result['status']}")
@@ -168,14 +183,14 @@ def _show_audit(result):
     expected = result["expected_rows"]
     examples = result["examples"]
     rows = "row" if expected == 1 else "rows"
-    print(f"Expected {expected} report {rows} per {result['key']}")
+    print(f"Expected {expected} report {rows} per {_display(result['key'])}")
     print(f"Source rows {result['source_rows']}  |  Source keys {result['source_keys']}"
           f"  |  Report rows {result['report_rows']}")
     print(f"Violations {result['violation_count']}  |  Examples shown {len(examples)}")
     for trace in examples:
         target = trace["target"]
         source, *stages = trace["stages"]
-        print(f"\n{target['key']} = {_literal(target['value'])}  [expected {expected}, got {trace['output_rows']}]")
+        print(f"\n{_display(target['key'])} = {_literal(target['value'])}  [expected {expected}, got {trace['output_rows']}]")
         if source["after"] != expected:
             print(f"  {_clause(source)}  [source count already differs: {source['after']}]")
         for stage in stages:
@@ -196,14 +211,14 @@ def _show_diff(result):
         print(f"  {_literal(ex['key'])}  [{ex['before_rows']} -> {ex['after_rows']}]")
         for side in ("decreased_value", "increased_value"):
             if v := ex.get(side):
-                print(f"    {result['value_column']} = {_literal(v['value'])}  "
+                print(f"    {_display(result['value_column'])} = {_literal(v['value'])}  "
                       f"[{v['before_rows']} -> {v['after_rows']}]")
     if "modified_keys" in result:
         print(f"Equal-count keys with changed values: {result['modified_keys']}")
 
 
 def _cli_error(parser, err):
-    msg = str(err)
+    msg = _display(str(err))
     if isinstance(err, UnsupportedSQLShape):
         msg += ("\n\nIf your query runs in DuckDB, save the two outputs as tables or views and compare them.\n"
                 "  sqlwhy diff BEFORE AFTER --db ... --key ...\n"
@@ -238,12 +253,12 @@ def main(argv=None):
                 audit = row["type"] == "audit"
                 count = row["result"]["violation_count" if audit else "changed_keys"]
                 unit = "violation" if audit else "changed key"
-                name = html.escape(" ".join(row["name"].splitlines()))
+                name = html.escape(" ".join(_display(row["name"]).splitlines()))
                 print(f"- **{'PASS' if row['passed'] else 'FAIL'}** <code>{name}</code> "
                       f"({count} {unit}{'' if count == 1 else 's'})")
         else:
             for row in report["checks"]:
-                print(f"{'PASS' if row['passed'] else 'FAIL'}  {row['name']}")
+                print(f"{'PASS' if row['passed'] else 'FAIL'}  {_display(row['name'])}")
                 if not row["passed"]:
                     (_show_audit if row["type"] == "audit" else _show_diff)(row["result"])
             print(f"{len(report['checks'])} checks, {report['failed_checks']} failed")
