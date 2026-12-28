@@ -1,4 +1,5 @@
-from decimal import Decimal
+import json
+from decimal import Decimal, localcontext
 
 import duckdb
 import pytest
@@ -47,14 +48,7 @@ def test_audit_replays_distinct_decimal_examples(con, sql):
     ("DECIMAL(6,2)", "1.23", Decimal("1.234")),
     ("DECIMAL(6,2)", "1.23", "1234e-3"),
     ("DECIMAL(38,38)", "0." + "0" * 37 + "1", True),
-    ("FLOAT", 2**24, 2**24 + 1),
-    ("FLOAT", 1, 1.00000001),
-    ("FLOAT", 0, "1e-60"),
-    ("FLOAT", "inf", "1e100"),
-    ("DOUBLE", 2**53, 2**53 + 1),
-    ("DOUBLE", 1, Decimal("1.00000000000000000001")),
-    ("DOUBLE", "inf", "1e999"),
-    ("BOOLEAN", True, 2),
+    ("INTEGER", 1, duckdb.DoubleValue(1.1)),
 ])
 def test_lossy_target_cannot_select_another_key(con, kind, stored, target):
     con.execute(f"CREATE TABLE t(id {kind})")
@@ -82,8 +76,69 @@ def test_nonfinite_keys_and_signed_zero(con, kind):
     for text in ["NaN", "Infinity", "-Infinity"]:
         for target in [float(text), Decimal(text), text]:
             assert trace_row(con, SQL, "id", target)["output_rows"] == 1
-    with pytest.raises(ValueError, match="cannot be represented exactly"):
-        trace_row(con, SQL, "id", Decimal("1e-999"))
+    assert trace_row(con, SQL, "id", "nan(payload)")["output_rows"] == 1
+    assert trace_row(con, SQL, "id", Decimal("1e-999"))["output_rows"] == 2
+
+
+@pytest.mark.parametrize("kind,stored,target", [
+    ("FLOAT", "0.1", 0.1),
+    ("FLOAT", 2**24, 2**24 + 1),
+    ("FLOAT", 1, 1.00000001),
+    ("FLOAT", 0, "1e-60"),
+    ("FLOAT", "inf", "1e100"),
+    ("DOUBLE", 2**53, 2**53 + 1),
+    ("DOUBLE", 1, Decimal("1.00000000000000000001")),
+    ("DOUBLE", "inf", "1e999"),
+    ("BOOLEAN", True, 2),
+])
+def test_native_key_cast(con, kind, stored, target):
+    con.execute(f"CREATE TABLE t(id {kind})")
+    con.execute("INSERT INTO t VALUES (?)", [stored])
+    assert trace_row(con, SQL, "id", target)["output_rows"] == 1
+
+
+@pytest.mark.parametrize("kind", ["FLOAT", "DOUBLE", "DECIMAL(38,38)"])
+def test_cli_can_trace_every_printed_numeric_audit_key(tmp_path, capsys, kind):
+    db = tmp_path / "keys.duckdb"
+    with duckdb.connect(str(db)) as con:
+        con.execute(f"CREATE TABLE t(id {kind})")
+        if kind == "DECIMAL(38,38)":
+            con.execute("INSERT INTO t VALUES ('0.00000000000000000000000000000000000001'), "
+                        "('0.01'), ('-0.0000001'), (0), (NULL)")
+        else:
+            con.execute("INSERT INTO t VALUES (0.1), (9223372036854775808), ('NaN'), ('inf'), ('-inf')")
+    query = tmp_path / "report.sql"
+    query.write_text(SQL, encoding="utf-8")
+    args = [str(query), "--db", str(db)]
+    assert main(["audit", *args, "--key", "id", "--expect-rows", "0"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    values = [line.split(" = ")[1].split("  [")[0] for line in lines if line.startswith("id = ")]
+    assert len(values) == 5
+    for value in values:
+        assert main([*args, "--trace", f"id={value}", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["output_rows"] == 1
+
+
+def test_equivalent_decimals_at_maximum_scale(con):
+    con.execute("CREATE TABLE t AS SELECT '0.00000000000000000000000000000000000001'::DECIMAL(38,38) AS id")
+    with localcontext() as context:
+        context.prec = 2
+        for value in ["1E-38", "1.0E-38", "1.000000E-38"]:
+            assert trace_row(con, SQL, "id", Decimal(value))["output_rows"] == 1
+        for value in ["1E+999999999", "1E-999999999"]:
+            with pytest.raises((ValueError, duckdb.ConversionException)):
+                trace_row(con, SQL, "id", Decimal(value))
+
+
+def test_integer_text_must_pass_duckdb_cast(con):
+    con.execute("CREATE TABLE t AS SELECT 0 AS id")
+    for text in ["0_0", "0x0", "0b0", "0.0", "_0", "0_", "0__0"]:
+        converted = con.execute("SELECT TRY_CAST(? AS INTEGER)", [text]).fetchone()[0]
+        if converted is None:
+            with pytest.raises(duckdb.ConversionException):
+                trace_row(con, SQL, "id", text)
+        else:
+            assert trace_row(con, SQL, "id", text)["output_rows"] == 1
 
 
 def test_cli_rejects_fractional_integer_target(tmp_path, capsys):

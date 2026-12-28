@@ -219,72 +219,49 @@ def _where_stage(plan: Query, joined: int, stats: list) -> dict:
 
 
 def _key_parameter(connection, key_type, value):
-    """Check the cast before it can select a different source key."""
-    kind = key_type.id
-    integer = kind.endswith(("int", "integer"))
-    if not integer and kind not in ("boolean", "decimal", "float", "double"):
+    """Reject rounding onto another fixed-point or integer source key."""
+    if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
         return value
-    if not isinstance(value, (str, int, float, Decimal)):
+    target = value.object if isinstance(value, duckdb.Value) else value
+    if not isinstance(target, (str, int, float, Decimal)):
         return value
 
-    target = value
-    if isinstance(value, str):
+    error = f"Trace target cannot be represented exactly as {key_type}."
+    if isinstance(value, Decimal):
+        # Python Decimal can bind as DOUBLE. Bound the expansion by the
+        # magnitude, independent of trailing zeros and the decimal context.
+        if not value.is_finite() or (not value.is_zero() and not -38 <= value.adjusted() <= 38):
+            raise ValueError(error)
+        value = "0" if value.is_zero() else format(value, "f")
+
+    converted = connection.execute(f"SELECT CAST(? AS {key_type})", [value]).fetchone()[0]
+    if isinstance(target, str):
         try:
-            target = Decimal(value)
+            target = Decimal(target)
         except InvalidOperation:
-            # Let DuckDB handle boolean and base-prefixed integer spellings.
-            if kind == "boolean" or value.lstrip().lower().startswith(("0x", "0b")):
-                return value
-            raise ValueError(f"Invalid numeric trace target for {key_type}.") from None
-
-    # DuckDB can bind a high-scale Python Decimal as DOUBLE. Fixed-point
-    # text also handles tiny source values such as Decimal('1E-38').
-    parameter = value
-    if integer and isinstance(target, Decimal) and target.is_zero():
-        parameter = 0
-    elif isinstance(value, Decimal):
-        if kind == "boolean" and value.is_finite() and value in (0, 1):
-            parameter = int(value)
-        elif value.is_finite() and abs(value.as_tuple().exponent) <= 38:
-            parameter = format(value, "f")
-        else:
-            parameter = str(value)
-
-    converted, rendered = connection.execute(
-        f"SELECT CAST(? AS {key_type}) AS k, k::VARCHAR", [parameter]
-    ).fetchone()
-    # DuckDB groups NaNs together, unlike Python equality.
-    if isinstance(converted, float) and math.isnan(converted):
-        return parameter
-    if converted == target:
-        return parameter
-    # Compare ordinary decimal fractions by their round-trip spelling.
-    # Integer equality must retain every digit even above 2**53.
-    if isinstance(converted, float) and isinstance(target, Decimal) and not converted.is_integer():
-        if Decimal(rendered) == target:
-            return parameter
-    if isinstance(converted, Decimal) and isinstance(target, float) and not target.is_integer():
-        if converted == Decimal(str(target)):
-            return parameter
-    raise ValueError(f"Trace target cannot be represented exactly as {key_type}.")
+            # DuckDB already accepted a nondecimal spelling such as 0xff.
+            return value
+    if isinstance(target, float) and isinstance(converted, Decimal):
+        # DuckDB compares DECIMAL to DOUBLE in the target's precision.
+        converted = float(converted)
+    if converted != target:
+        raise ValueError(error)
+    return value
 
 
-def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True, key_type=None):
-    if key_type is None:
-        key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
+def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
     columns, types = _sample_columns(connection, plan, prefix)
     # Count-only callers still need bound types to classify guarded predicates.
     text_inputs = tuple(i for i, kind in enumerate(types.values()) if kind == "VARCHAR")
-    return columns, needs_native_guard(plan.where_expr, types), text_inputs, sample_inputs, key_type
+    return columns, needs_native_guard(plan.where_expr, types), text_inputs, sample_inputs
 
 
 def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=()):
-    columns, native_only, text_inputs, sample_inputs, key_type = prepared
-    parameter = _key_parameter(connection, key_type, value)
+    columns, native_only, text_inputs, sample_inputs = prepared
     statement, args = _scan(plan, key_col, columns if sample_inputs else [],
                             native_only=native_only, null_key=value is None,
                             text_inputs=text_inputs, prefix=prefix, relations=relations)
-    stats = connection.execute(statement, [parameter] * args).fetchone()
+    stats = connection.execute(statement, [value] * args).fetchone()
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -314,7 +291,9 @@ def _trace_result(key, value, stages):
 
 
 def _trace(connection, plan, key, key_col, value, prepared):
-    return _trace_result(key, value, _trace_stages(connection, plan, key_col, value, prepared))
+    key_type = connection.execute(f"SELECT {key_col} FROM {plan.base_sql} LIMIT 0").description[0][1]
+    parameter = _key_parameter(connection, key_type, value)
+    return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,16 +345,16 @@ def _bind_chain(connection, steps, key):
 
 
 def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
-    return [_prepare_trace(connection, step.query, key_col, step.prefix_sql, sample_inputs=sample_inputs,
-                           key_type=chain.key_type)
+    return [_prepare_trace(connection, step.query, key_col, step.prefix_sql, sample_inputs=sample_inputs)
             for step, key_col in chain.steps]
 
 
 def _trace_chain(connection, chain, key, value, prepared):
+    parameter = _key_parameter(connection, chain.key_type, value)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         try:
-            run = _trace_stages(connection, step.query, key_col, value, evidence, step.prefix_sql, chain.relations)
+            run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql, chain.relations)
         except duckdb.Error as err:
             raise type(err)(f"{_label(step.name)}: {err}") from err
         if stages:
