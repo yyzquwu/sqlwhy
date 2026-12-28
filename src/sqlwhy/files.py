@@ -16,6 +16,11 @@ SAFE_CONFIG = {
 TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 
+def load_sql(path: Path) -> str:
+    """Preserve line endings, including those inside SQL literals."""
+    return path.read_bytes().decode("utf-8-sig")
+
+
 def open_db(path):
     if not path.is_file():
         raise ValueError(f"database file does not exist or is not a file: {path}")
@@ -43,7 +48,7 @@ def open_tables(specs):
     try:
         for name, path in tables.items():
             reader = "read_csv_auto" if path.suffix.lower() == ".csv" else "read_parquet"
-            con.execute(f'CREATE TABLE "{name}" AS SELECT * FROM {reader}(?)', [str(path)])
+            con.execute(f'CREATE TABLE "{name}" AS SELECT * FROM {reader}(?, hive_partitioning = false)', [str(path)])
         con.execute("SET enable_external_access = false")
         return con
     except BaseException:
