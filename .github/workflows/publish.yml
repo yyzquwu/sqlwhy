@@ -1,17 +1,17 @@
-name: Publish sqlwhy v1.0.1 to PyPI
+name: Publish sqlwhy v1.1.0 to PyPI
 
 on: workflow_dispatch
 
 permissions: {}
 
 concurrency:
-  group: pypi-sqlwhy-v1.0.1
+  group: pypi-sqlwhy-v1.1.0
   cancel-in-progress: false
 
 env:
   RELEASE_SHA256: |
-    ed040dbc014f93cea5f9e2fcd1d976ad40c815a84ed2c34690e6e5cc1fddd540  sqlwhy-1.0.1-py3-none-any.whl
-    6206c425760ad2a32af9b46b64be43b84c6a5f41db17a4a73dbf49556d4efa38  sqlwhy-1.0.1.tar.gz
+    5deb4aac50d82143d4b58c50640143b5ec010cdb9637616fcf40d28d2fad5c96  sqlwhy-1.1.0-py3-none-any.whl
+    f1e220edfb0358e4722a8f7f794557b16049bf887d25dd8ada8a2ec33de50dad  sqlwhy-1.1.0.tar.gz
 
 jobs:
   verify:
@@ -27,10 +27,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=v1.0.1
+          tag=v1.1.0
           commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
             --jq '.object | select(.type == "commit") | .sha')
-          if [[ $commit != 3fdeee5e240610169c712b854a6bd797406f314a ]]; then
+          if [[ $commit != 99c1203a8c0079cb95a17829273ea59ac3a469b9 ]]; then
             echo "::error::$tag does not point to the pinned release commit"
             exit 1
           fi
@@ -43,8 +43,8 @@ jobs:
           fi
 
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir release \
-            --pattern SHA256SUMS.txt --pattern sqlwhy-1.0.1-py3-none-any.whl \
-            --pattern sqlwhy-1.0.1.tar.gz
+            --pattern SHA256SUMS.txt --pattern sqlwhy-1.1.0-py3-none-any.whl \
+            --pattern sqlwhy-1.1.0.tar.gz
           cd release
           if ! printf '%s' "$RELEASE_SHA256" | cmp --silent - SHA256SUMS.txt; then
             echo "::error::The release checksum file differs from the workflow's pins"
@@ -56,10 +56,10 @@ jobs:
         id: stage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sqlwhy-v1.0.1-${{ github.run_attempt }}
+          name: sqlwhy-v1.1.0-${{ github.run_attempt }}
           path: |
-            release/sqlwhy-1.0.1-py3-none-any.whl
-            release/sqlwhy-1.0.1.tar.gz
+            release/sqlwhy-1.1.0-py3-none-any.whl
+            release/sqlwhy-1.1.0.tar.gz
           if-no-files-found: error
 
   publish:
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/sqlwhy/1.0.1/
+      url: https://pypi.org/project/sqlwhy/1.1.0/
     permissions:
       id-token: write
     steps:
@@ -110,7 +110,7 @@ jobs:
           "$RUNNER_TEMP/launcher/bin/pip" install --index-url https://pypi.org/simple uv
           export PATH="$RUNNER_TEMP/launcher/bin:$PATH"
           for attempt in 1 2 3 4; do
-            if [[ $(uvx --refresh sqlwhy --version) == 'sqlwhy 1.0.1' ]]; then break; fi
+            if [[ $(uvx --refresh sqlwhy --version) == 'sqlwhy 1.1.0' ]]; then break; fi
             if [[ $attempt == 4 ]]; then exit 1; fi
             sleep 5
           done
@@ -118,3 +118,48 @@ jobs:
           uvx sqlwhy demo cte-audit --json > demo.json || status=$?
           [[ $status == 1 ]]
           jq -e '.violation_count == 2 and .source_keys == 2 and .report_rows == 2' demo.json
+
+          printf 'id\n1\n2\n' > orders.csv
+          echo 'SELECT id FROM orders WHERE id = 1' > report.sql
+          cat > project.toml <<'TOML'
+          version = 1
+          [tables]
+          orders = "orders.csv"
+          [[checks]]
+          name = "orders"
+          type = "audit"
+          sql = "report.sql"
+          key = "id"
+          expect_rows = 1
+          TOML
+
+          export AGENT_PACKAGE='sqlwhy[mcp]==1.1.0'
+          agent=(uvx --from "$AGENT_PACKAGE" sqlwhy-agent --project project.toml)
+          "${agent[@]}" --describe | jq -e '[.tools[].name] == ["list_checks", "run_checks"]'
+          "${agent[@]}" --call list_checks <<< '{}' | jq -e '[.checks[].name] == ["orders"]'
+          "${agent[@]}" --call run_checks <<< '{}' > result.json
+          jq -e '.failed_checks == 1 and .checks[0].result.violation_count == 1' result.json
+
+          uv run --no-project --with "$AGENT_PACKAGE" python - <<'PY'
+          import asyncio
+          import json
+          import os
+          from pathlib import Path
+
+          from mcp import ClientSession, StdioServerParameters
+          from mcp.client.stdio import stdio_client
+
+          async def smoke():
+              server = StdioServerParameters(
+                  command="uvx",
+                  args=["--python", "3.12", "--from", os.environ["AGENT_PACKAGE"],
+                        "sqlwhy-agent", "--project", "project.toml", "--mcp"],
+              )
+              async with stdio_client(server) as streams, ClientSession(*streams) as client:
+                  await client.initialize()
+                  reply = await client.call_tool("run_checks", {})
+                  assert not reply.isError, reply
+                  assert reply.structuredContent == json.loads(Path("result.json").read_text())
+
+          asyncio.run(asyncio.wait_for(smoke(), timeout=90))
+          PY
