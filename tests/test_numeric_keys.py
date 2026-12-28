@@ -4,7 +4,7 @@ from decimal import Decimal, localcontext
 import duckdb
 import pytest
 
-from sqlwhy import audit_rows, trace_row
+from sqlwhy import audit_rows, check_project, diff_rows, trace_row
 from sqlwhy.cli import main
 
 
@@ -23,8 +23,7 @@ def test_trace_source_decimal_without_double_rounding(con, sql):
     con.execute("CREATE TABLE t AS SELECT '0.01'::DECIMAL(38,38) AS id")
     value = con.execute(SQL).fetchone()[0]
     result = trace_row(con, sql, "id", value)
-    assert isinstance(result["target"]["value"], Decimal)
-    assert result["target"]["value"].as_tuple() == value.as_tuple()
+    assert result["target"]["value"] == format(value, "f")
     assert result["status"] == "present"
     assert result["output_rows"] == 1
 
@@ -35,10 +34,9 @@ def test_audit_replays_distinct_decimal_examples(con, sql):
     con.execute("INSERT INTO t VALUES ('0.01'), ('0.01'), ('0.01000000000000000000000000000000000001')")
     result = audit_rows(con, sql, "id", 0)
     assert result["violation_count"] == 2
-    assert all(isinstance(e["target"]["value"], Decimal) for e in result["examples"])
     assert [(e["target"]["value"], e["output_rows"]) for e in result["examples"]] == [
-        (Decimal("0.01000000000000000000000000000000000000"), 2),
-        (Decimal("0.01000000000000000000000000000000000001"), 1),
+        ("0.01000000000000000000000000000000000000", 2),
+        ("0.01000000000000000000000000000000000001", 1),
     ]
 
 
@@ -163,7 +161,7 @@ class CustomFloat(float):
 
 
 @pytest.mark.parametrize("wrap", [float, CustomFloat, duckdb.DoubleValue, duckdb.FloatValue])
-@pytest.mark.parametrize("number,scale", [(1.0, 24), (0.1, 24), (1e22, 15)])
+@pytest.mark.parametrize("number,scale", [(1.0, 24), (0.1, 24), (-0.1, 24), (1e22, 15)])
 def test_float_selects_exact_decimal_instead_of_binary_cast(con, wrap, number, scale):
     target = wrap(number)
     exact = format(Decimal(repr(number)), "f")
@@ -171,6 +169,17 @@ def test_float_selects_exact_decimal_instead_of_binary_cast(con, wrap, number, s
     con.execute("INSERT INTO t VALUES (?), (?), (?)", [exact, exact, target])
     assert con.execute("SELECT count(DISTINCT id) FROM t").fetchone() == (2,)
     assert trace_row(con, SQL, "id", target)["output_rows"] == 2
+
+
+@pytest.mark.parametrize("wrap", [float, CustomFloat, duckdb.DoubleValue, duckdb.FloatValue])
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("integer,neighbor", [(2**60, 1152921504606847000), (2**53 + 2, 2**53 + 3)])
+def test_integral_float_selects_exact_integer_decimal(con, wrap, sign, integer, neighbor):
+    integer *= sign
+    neighbor *= sign
+    con.execute("CREATE TABLE t(id DECIMAL(19,0))")
+    con.execute("INSERT INTO t VALUES (?), (?), (?)", [integer, integer, neighbor])
+    assert trace_row(con, SQL, "id", wrap(float(integer)))["output_rows"] == 2
 
 
 def test_nonfinite_float_cannot_target_decimal(con):
@@ -187,9 +196,11 @@ def test_cli_decimal_evidence_and_json_keys_are_replayable(tmp_path, capsys):
         con.execute("CREATE TABLE t(id DECIMAL(38,38))")
         con.execute("INSERT INTO t VALUES (?)", [key])
         con.execute("CREATE TABLE empty_keys AS FROM t LIMIT 0")
-        example, = audit_rows(con, SQL, "id", 0)["examples"]
-        assert isinstance(example["target"]["value"], Decimal)
-        assert example["target"]["value"] == Decimal("1E-38")
+        reports = [
+            trace_row(con, SQL, "id", Decimal("1E-38")),
+            audit_rows(con, SQL, "id", 0),
+            diff_rows(con, "t", "empty_keys", "id"),
+        ]
 
     query = tmp_path / "report.sql"
     query.write_text(SQL + " WHERE id IS NOT NULL", encoding="utf-8")
@@ -203,6 +214,10 @@ before = "t"
 after = "empty_keys"
 key = "id"
 ''', encoding="utf-8")
+    reports.append(check_project(project))
+    for report in reports:
+        assert json.dumps(key) in json.dumps(report)
+
     args = [str(query), "--db", str(db)]
     audit = ["audit", *args, "--key", "id", "--expect-rows", "0"]
     assert main([*audit, "--json"]) == 1

@@ -3,7 +3,6 @@ import html
 import json
 import re
 import sys
-from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
 
@@ -126,12 +125,8 @@ def _parser(command):
     return parser
 
 
-def _json_default(value):
-    return format(value, "f") if isinstance(value, Decimal) else str(value)
-
-
 def _literal(value):
-    return "NULL" if value is None else json.dumps(value, ensure_ascii=False, default=_json_default)
+    return "NULL" if value is None else json.dumps(value, ensure_ascii=False, default=str)
 
 
 def _clause(stage):
@@ -234,7 +229,7 @@ def main(argv=None):
         except (OSError, ValueError, duckdb.Error) as err:
             _cli_error(parser, err)
         if args.json:
-            print(json.dumps(report, indent=2, default=_json_default))
+            print(json.dumps(report, indent=2))
         elif args.markdown:
             if console and getattr(sys.stdout, "reconfigure", None):
                 sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -287,7 +282,7 @@ def main(argv=None):
     except (OSError, ValueError, duckdb.Error) as err:
         _cli_error(parser, err)
     if args.json:
-        print(json.dumps(result, indent=2, default=_json_default))
+        print(json.dumps(result, indent=2, default=str))
     elif command == "diff":
         _show_diff(result)
     elif audit or cte_demo:

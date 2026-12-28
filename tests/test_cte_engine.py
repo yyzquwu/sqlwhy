@@ -1,7 +1,6 @@
 """Compare CTE lineage and counts with the original DuckDB report."""
 
 from collections import Counter
-from decimal import Decimal
 
 import duckdb
 import pytest
@@ -137,7 +136,7 @@ def test_key_precision_and_read_only_transaction(con):
     """
     result = audit_rows(con, sql, "k", 1)
     example, = result["examples"]
-    assert example["target"]["value"] == Decimal("11345678901234567890.012345678901234567")
+    assert example["target"]["value"] == "11345678901234567890.012345678901234567"
     assert (result["source_keys"], result["report_rows"], example["output_rows"]) == (2, 1, 0)
     con.commit()
 

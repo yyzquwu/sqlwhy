@@ -146,8 +146,10 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
 
 
 def _json(value):
-    if value is None or isinstance(value, (str, int, bool, Decimal)):
+    if value is None or isinstance(value, (str, int, bool)):
         return value
+    if isinstance(value, Decimal) and value.is_finite():
+        return format(value, "f")
     if isinstance(value, float):
         return value if math.isfinite(value) else str(value)
     if isinstance(value, (date, time)):
@@ -228,8 +230,10 @@ def _key_parameter(connection, key_type, value):
 
     error = f"Trace target cannot be represented exactly as {key_type}."
     if key_type.id == "decimal" and isinstance(target, float):
-        # Use the shortest decimal spelling before DuckDB scales the binary float.
-        target = value = Decimal(float.__repr__(target))
+        # Shortest float spellings can round large integers such as 2**60.
+        target = value = (
+            Decimal.from_float(target) if float.is_integer(target) else Decimal(float.__repr__(target))
+        )
     if isinstance(value, Decimal):
         # Python Decimal can bind as DOUBLE. Bound the expansion by the
         # magnitude, independent of trailing zeros and the decimal context.
