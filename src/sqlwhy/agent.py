@@ -26,7 +26,7 @@ _SHAPE_HINTS = {
     "multiple_joins": "The audit cannot trace multiple joins in one step." + _DIFF_HINT,
     "join_type": "The audit cannot trace this join type." + _DIFF_HINT,
     "join_condition": "The audit cannot trace this join condition." + _DIFF_HINT,
-    "window_function": "The audit cannot trace window functions." + _DIFF_HINT,
+    "window_function": "The audit cannot trace window functions or named windows." + _DIFF_HINT,
     "aggregate": "The audit cannot trace aggregates." + _DIFF_HINT,
     "expression": "The audit cannot trace this expression." + _DIFF_HINT,
     "key_projection": "The audit cannot trace the source key through this projection." + _DIFF_HINT,

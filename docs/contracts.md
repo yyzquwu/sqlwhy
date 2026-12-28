@@ -43,7 +43,9 @@ Consumers may rely on these fields in 1.x and should accept additional fields. H
 
 When an audit query falls outside the supported scope, `run_checks` raises `CheckError` with a fixed `reason` code. The JSON error includes `reason` alongside `retry`. MCP includes the code and a fixed hint.
 
-- `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. Aggregates and windows have separate codes, `aggregate` and `window_function`.
+- `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. DuckDB aggregates the parser does not recognize, such as `product`, also report `expression` unless they have a `FILTER` clause.
+- `aggregate` covers aggregates the parser recognizes and any call with `FILTER`.
+- `window_function` covers window functions and named window definitions, even when unused.
 - Other specific limits use `distinct`, `group_by`, `set_operation`, `multiple_joins`, `join_type`, `join_condition`, `key_projection`, `cte` or `source`.
 - `other` covers unsupported shapes without a specific code.
 

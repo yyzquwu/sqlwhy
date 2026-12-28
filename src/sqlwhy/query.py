@@ -109,7 +109,7 @@ def _scalar(expr, clause, sql):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
             raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason="expression")
-        reason = "aggregate" if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc) else "expression"
+        reason = "aggregate" if isinstance(node, exp.Filter) else "expression"
         raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions", reason=reason)
 
 
