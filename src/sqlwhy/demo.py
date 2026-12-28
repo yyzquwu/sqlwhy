@@ -64,7 +64,7 @@ def open_demo(name="left-join-null"):
 def trace_flat_counts(con):
     sql = DEMOS["flat-counts"][1]
     return {
-        "source_rows": con.execute("SELECT count(*) FROM orders").fetchone()[0],
+        "source_rows": con.execute("SELECT system.main.count(*) FROM orders").fetchone()[0],
         "result_rows": len(con.execute(sql).fetchall()),
         "traces": [trace_row(con, sql, "o.id", key) for key in (41, 42)],
     }
