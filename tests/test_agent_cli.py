@@ -51,7 +51,7 @@ class AgentCliTests(unittest.TestCase):
             run_checks(project)
         error = caught.exception
         self.assertNotIn("marker_", str(error).lower())
-        self.assertEqual(error.reason, "function")
+        self.assertEqual(error.reason, "expression")
         self.assertEqual(error.retry, {"names": ["after"], "limit": 3})
         reply = subprocess.run([*CMD, *self.scope, "--call", TOOL], input=b"{}", capture_output=True, timeout=60)
         self.assertEqual((reply.returncode, reply.stdout), (2, b""))
@@ -145,7 +145,7 @@ class AgentCliTests(unittest.TestCase):
                 self.assertIsNone(shape.structuredContent)
                 self.assertNotIn("marker_", str(shape).lower())
                 message = shape.content[0].text
-                self.assertIn("Reason: function. The audit cannot trace this function.", message)
+                self.assertIn("Reason: expression. The audit cannot trace this expression.", message)
                 self.assertIn("The user can configure a diff of saved outputs.", message)
                 self.assertEqual(json.loads(message.split("Retry with ")[1]), {"names": ["after"], "limit": 3})
         logs.seek(0)

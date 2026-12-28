@@ -28,7 +28,7 @@ _SHAPE_HINTS = {
     "join_condition": "The audit cannot trace this join condition." + _DIFF_HINT,
     "window_function": "The audit cannot trace window functions." + _DIFF_HINT,
     "aggregate": "The audit cannot trace aggregates." + _DIFF_HINT,
-    "function": "The audit cannot trace this function." + _DIFF_HINT,
+    "expression": "The audit cannot trace this expression." + _DIFF_HINT,
     "key_projection": "The audit cannot trace the source key through this projection." + _DIFF_HINT,
     "cte": "The audit cannot trace this CTE structure." + _DIFF_HINT,
     "source": "The audit cannot trace this table source." + _DIFF_HINT,

@@ -2,7 +2,6 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from itertools import pairwise
 from typing import Literal
 
 import duckdb
@@ -89,30 +88,17 @@ def _column(node, star=False):
             and not _extra(node, {"this", "table"}))
 
 
-def _is_call(node, tokens):
-    # Operators such as ^ share a Func class with calls such as POWER(...).
-    start = node.meta.get("start")
-    calls = (token for token, following in pairwise(tokens) if following.token_type == TT.L_PAREN)
-    if start is not None:
-        return any(token.start == start for token in calls)
-
-    # SQLGlot special parsers (e.g. IF and EXTRACT) omit the name offset.
-    names = ("POSITION",) if isinstance(node, exp.StrPosition) else node.sql_names()
-    for token in calls:
-        name = token.text.upper()
-        if token.token_type == TT.VAR and name in names:
-            return name == "IF" or name in _DUCKDB.parser_class.FUNCTION_PARSERS
-    return False
-
-
-def _scalar(expr, clause, sql, tokens):
+def _scalar(expr, clause, sql):
     for node in expr.walk():
         if isinstance(node, exp.Column) and not _column(node):
-            raise UnsupportedSQLShape(f"{clause} column references may use one source alias as qualifier")
+            raise UnsupportedSQLShape(f"{clause} column references may use one source alias as qualifier",
+                                      reason="expression")
         if isinstance(node, exp.DataType) and (node.this not in _CAST_TYPES or node.expressions):
-            raise UnsupportedSQLShape(f"{clause} only supports simple built-in cast types")
+            raise UnsupportedSQLShape(f"{clause} only supports simple built-in cast types",
+                                      reason="expression")
         if isinstance(node, exp.In) and _extra(node, {"this", "expressions"}):
-            raise UnsupportedSQLShape(f"{clause} IN only supports a list of scalar expressions")
+            raise UnsupportedSQLShape(f"{clause} IN only supports a list of scalar expressions",
+                                      reason="expression")
         if type(node) in _SCALARS:
             continue
         if isinstance(node, exp.AggFunc):
@@ -122,9 +108,8 @@ def _scalar(expr, clause, sql, tokens):
         if isinstance(node, exp.Func):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
-            reason = "function" if _is_call(node, tokens) else "other"
-            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason=reason)
-        reason = "aggregate" if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc) else "other"
+            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason="expression")
+        reason = "aggregate" if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc) else "expression"
         raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions", reason=reason)
 
 
@@ -223,12 +208,12 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
             if expr is not star and not _column(expr, star=True):
                 raise UnsupportedSQLShape("SELECT wildcards may use one source alias as qualifier")
         else:
-            _scalar(expr, "SELECT", sql, tokens)
+            _scalar(expr, "SELECT", sql)
 
     where = stmt.args.get("where")
     where_columns = ()
     if where:
-        _scalar(where.this, "WHERE", sql, tokens)
+        _scalar(where.this, "WHERE", sql)
         cols = list(where.find_all(exp.Column, bfs=False))
         if any(not c.table and c.name.translate(_FOLD) in aliases for c in cols):
             raise UnsupportedSQLShape("WHERE may not reference an unqualified SELECT alias")
