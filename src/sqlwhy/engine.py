@@ -4,7 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, time
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 
 import duckdb
 
@@ -148,7 +148,7 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
 def _json(value):
     if value is None or isinstance(value, (str, int, bool)):
         return value
-    if isinstance(value, Decimal) and value.is_finite():
+    if isinstance(value, Decimal) and value.is_finite() and -38 <= value.adjusted() <= 38:
         return format(value, "f")
     if isinstance(value, float):
         return value if math.isfinite(value) else str(value)
@@ -244,7 +244,7 @@ def _key_parameter(connection, key_type, value):
     converted = connection.execute(f"SELECT CAST(? AS {key_type})", [value]).fetchone()[0]
     if isinstance(target, str):
         try:
-            target = Decimal(target)
+            target = Decimal(target, Context(traps=[InvalidOperation]))
         except InvalidOperation:
             # DuckDB already accepted a nondecimal spelling such as 0xff.
             return value

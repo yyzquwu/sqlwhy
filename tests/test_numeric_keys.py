@@ -1,5 +1,5 @@
 import json
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, ExtendedContext, FloatOperation, Inexact, localcontext
 
 import duckdb
 import pytest
@@ -128,6 +128,38 @@ def test_equivalent_decimals_at_maximum_scale(con):
         for value in ["1E+999999999", "1E-999999999"]:
             with pytest.raises((ValueError, duckdb.ConversionException)):
                 trace_row(con, SQL, "id", Decimal(value))
+
+
+@pytest.mark.parametrize("context", [ExtendedContext, Context(prec=2, Emin=-2, Emax=2)])
+@pytest.mark.parametrize("text", ["0xff", "0b11111111"])
+def test_integer_text_preserves_decimal_context(con, context, text):
+    con.execute("CREATE TABLE t AS SELECT 255 AS id")
+    with localcontext(context) as caller:
+        caller.flags[Inexact] = True
+        before = caller.copy()
+        assert trace_row(con, SQL, "id", text)["output_rows"] == 1
+        assert caller.flags == before.flags
+        assert caller.traps == before.traps
+
+
+def test_decimal_targets_ignore_caller_limits(con):
+    con.execute("CREATE TABLE t(id DECIMAL(38,10))")
+    con.execute("INSERT INTO t VALUES ('123456789.0000000001'), ('0.0000000001'), (123456789)")
+    with localcontext(prec=2, Emin=-2, Emax=2) as caller:
+        caller.traps[FloatOperation] = True
+        caller.clear_flags()
+        for target in ["123456789.0000000001", Decimal("1E-10"), 1e-10, 123456789.0]:
+            assert trace_row(con, SQL, "id", target)["output_rows"] == 1
+        with pytest.raises(ValueError, match="cannot be represented exactly"):
+            trace_row(con, SQL, "id", "123456789.00000000011")
+        assert not any(caller.flags.values())
+
+
+def test_extreme_decimal_zero_stays_compact(con):
+    con.execute("CREATE TABLE t AS SELECT 0 AS id")
+    result = trace_row(con, SQL, "id", Decimal("0E-10000"))
+    assert result["target"]["value"] == "0E-10000"
+    assert result["output_rows"] == 1
 
 
 def test_integer_text_must_pass_duckdb_cast(con):
