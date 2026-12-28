@@ -7,7 +7,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from .agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, CheckError, list_checks, run_checks
+from .agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, CheckError, _SHAPE_HINTS, list_checks, run_checks
 
 _CHECKS = {"type": "array", "maxItems": MAX_CHECKS, "items": {"type": "object", "required": ["name", "type"]}}
 _TOOLS = {
@@ -69,7 +69,12 @@ async def _serve(project):
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
         async with lock:
-            result = await asyncio.to_thread(_call, name, arguments, project)
+            try:
+                result = await asyncio.to_thread(_call, name, arguments, project)
+            except CheckError as err:
+                if err.reason is None:
+                    raise
+                raise ValueError(f"Reason: {err.reason}. {_SHAPE_HINTS[err.reason]} {err}") from None
         return [TextContent(type="text", text=json.dumps(result, separators=(",", ":")))], result
 
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
@@ -107,6 +112,8 @@ def main():
         error = {"schema_version": 1, "error": str(err)}
         if isinstance(err, CheckError):
             error["retry"] = err.retry
+            if err.reason is not None:
+                error["reason"] = err.reason
         print(json.dumps(error), file=sys.stderr)
         return 2
 

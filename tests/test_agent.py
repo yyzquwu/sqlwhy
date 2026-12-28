@@ -1,5 +1,6 @@
 import json
 import logging
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from shutil import copytree
@@ -77,6 +78,67 @@ def test_agent_skips_predicate_samples(monkeypatch):
     assert samples
 
 
+def assert_sanitized(error):
+    pending, seen = [error], set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        pending.extend(e for e in (current.__context__, current.__cause__) if e is not None)
+        for frame, _ in traceback.walk_tb(current.__traceback__):
+            if frame.f_globals.get("__name__") == "sqlwhy.agent":
+                pending.extend(v for v in frame.f_locals.values() if isinstance(v, BaseException))
+    assert seen == {error}
+    assert error.__context__ is error.__cause__ is None
+
+
+@pytest.mark.parametrize("call", [list_checks, run_checks])
+def test_missing_project_has_no_private_cause(tmp_path, call):
+    with pytest.raises(ValueError, match="Cannot load") as failure:
+        call(tmp_path / "private.toml")
+    assert_sanitized(failure.value)
+
+
+@pytest.mark.parametrize("source", ["missing", "directory", "invalid_utf8"])
+def test_sql_loading_error_has_no_private_cause(tmp_path, source):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    sql = folder / "cte_report.sql"
+    sql.unlink()
+    if source == "directory":
+        sql.mkdir()
+    elif source == "invalid_utf8":
+        sql.write_bytes(b"SELECT 'private_bytes'\xff")
+
+    with pytest.raises(CheckError, match="Cannot execute") as failure:
+        run_checks(folder / "agent.toml", limit=0)
+    assert failure.value.retry == {"names": ["after"], "limit": 0}
+    assert failure.value.reason is None
+    assert_sanitized(failure.value)
+
+
+def test_parser_warning_suppressed_until_agent_error(tmp_path, caplog):
+    from sqlwhy.query import parse_query
+
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    sql = "EXPLAIN SELECT private_column FROM orders"
+    (folder / "cte_report.sql").write_text(sql)
+    with pytest.raises(CheckError):
+        run_checks(folder / "agent.toml", ["after"])
+    assert "private_column" not in caplog.text
+    with pytest.raises(ValueError):
+        parse_query(sql)
+    assert "private_column" in caplog.text
+
+
+def test_shape_error_has_no_private_cause(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text("SELECT private_fn('private_literal') FROM private_table")
+    with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert_sanitized(failure.value)
+
+
 def test_private_diff_selection_and_errors(tmp_path):
     cfg = tmp_path / "private.toml"
     cfg.write_text('''version = 1
@@ -111,6 +173,7 @@ value = "private_amt"
         with pytest.raises(CheckError, match=reason) as err:
             run_checks(cfg)
         assert err.value.retry == {"names": [name], "limit": 3}
+        assert_sanitized(err.value)
         message = str(err.value)
         assert name in message
         assert all(other not in message for other in ("order coverage", "compare") if other != name)
@@ -131,6 +194,7 @@ value = "private_amt"
     cfg.write_text("private_bad_config = 1")
     with pytest.raises(ValueError, match="Cannot load") as err:
         list_checks(cfg)
+    assert_sanitized(err.value)
     assert "private" not in str(err.value)
 
 
@@ -219,6 +283,7 @@ def test_database_failure_has_no_check_retry(monkeypatch, error):
     with pytest.raises(ValueError, match="Cannot execute") as err:
         run_checks(DEMO)
     assert not isinstance(err.value, CheckError)
+    assert_sanitized(err.value)
     assert "private" not in str(err.value) and "Retry" not in str(err.value)
 
 
@@ -262,3 +327,63 @@ def test_bounded_stages_and_project(tmp_path):
     example = run_checks(cfg)["checks"][0]["result"]["examples"][0]
     assert len(example["changes"]) == MAX_STAGES and example["change_count"] == n
     assert example["source_rows"] == n and example["output_rows"] == 0
+
+
+@pytest.mark.parametrize("reason, sql", [
+    ("join_type", "SELECT * FROM orders o, payments p"),
+    ("join_type", "SELECT * FROM orders o CROSS JOIN payments p"),
+    ("expression", "SELECT CASE WHEN id > 0 THEN id END FROM orders"),
+    ("expression", "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM payments)"),
+    ("expression", "SELECT id ^ 2, power(id, 2) FROM orders"),
+    ("expression", "SELECT id || id FROM orders"),
+    ("expression", "SELECT id FROM orders WHERE id IN (SELECT id FROM payments)"),
+    ("expression", "SELECT current_date FROM orders"),
+    ("expression", "SELECT power(id, 2) FROM orders"),
+    ("expression", "SELECT coalesce /* comment */ (id, 0) FROM orders"),
+    ("expression", "SELECT if(id > 0, id, 0) FROM orders"),
+    ("expression", "SELECT extract(year FROM id) FROM orders"),
+    ("expression", "SELECT position('x' IN id) FROM orders"),
+    ("expression", "SELECT CAST(id AS DECIMAL(8, 2)) FROM orders"),
+    ("expression", "SELECT $$sample$$ FROM orders"),
+    ("expression", "SELECT main.orders.id FROM orders"),
+    ("window_function", "SELECT row_number() OVER w FROM orders WINDOW w AS (ORDER BY id)"),
+    ("aggregate", "SELECT sum(id) FILTER (WHERE id > 0) FROM orders"),
+    ("aggregate", "SELECT fsum(id) FILTER (WHERE id > 0) FROM orders"),
+    ("expression", "SELECT product(id) FROM orders"),
+    ("window_function", "SELECT id FROM orders WINDOW w AS (ORDER BY id)"),
+    ("distinct", "SELECT DISTINCT id FROM orders"),
+    ("group_by", "SELECT id, count(*) FROM orders GROUP BY id"),
+    ("set_operation", "SELECT id FROM orders UNION SELECT id FROM payments"),
+    ("multiple_joins", "SELECT * FROM orders o JOIN payments p ON o.id=p.id JOIN payments q ON o.id=q.id"),
+    ("join_type", "SELECT * FROM orders o RIGHT JOIN payments p ON o.id=p.id"),
+    ("join_condition", "SELECT * FROM orders o JOIN payments p ON o.id>p.id"),
+    ("window_function", "SELECT id, row_number() OVER () FROM orders"),
+    ("aggregate", "SELECT count(*) FROM orders"),
+    ("expression", "SELECT abs(id) FROM orders"),
+    ("key_projection", "SELECT o.id, o.id FROM orders o"),
+    ("key_projection", "WITH a AS (SELECT o.id FROM orders o) SELECT id+1 FROM a"),
+    ("cte", "WITH a AS (SELECT o.id FROM orders o) SELECT id FROM orders"),
+    ("source", "SELECT * FROM (SELECT id FROM orders) o"),
+    ("other", "SELECT id FROM orders LIMIT 1"),
+])
+def test_shape_reason(tmp_path, reason, sql):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text(sql)
+    with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
+        run_checks(folder / "agent.toml", ["after"], limit=0)
+    assert failure.value.reason == reason
+    assert failure.value.retry == {"names": ["after"], "limit": 0}
+
+
+def test_unknown_shape_reason(monkeypatch):
+    from sqlwhy.query import UnsupportedSQLShape
+
+    def reject(*args, **kwargs):
+        raise UnsupportedSQLShape("private_message", reason="private_code")
+
+    monkeypatch.setattr(project, "audit_rows", reject)
+    with pytest.raises(CheckError) as failure:
+        run_checks(DEMO)
+    assert failure.value.reason == "other"
+    assert "private" not in str(failure.value)
+    assert str(UnsupportedSQLShape("legacy")) == "legacy"

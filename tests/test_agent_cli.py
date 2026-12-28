@@ -24,6 +24,41 @@ class AgentCliTests(unittest.TestCase):
         self.sql = folder / "cte_report.sql"
         self.scope = ["--project", str(folder / "agent.toml")]
 
+    def shape_query(self):
+        self.sql.with_name("cte_broken.sql").write_text("SELECT o.id FROM orders o")
+        self.sql.write_text("""
+            WITH marker_cte AS (
+                SELECT marker_function(marker_alias.marker_column) AS marker_output
+                FROM marker_table AS marker_alias WHERE marker_column = 'marker_literal'
+            ) SELECT * FROM marker_cte /* marker_comment */
+        """)
+
+    def test_hints_describe_audit_limits_without_report_edits(self):
+        from sqlwhy.agent import _SHAPE_HINTS
+
+        for reason, hint in _SHAPE_HINTS.items():
+            with self.subTest(reason=reason):
+                self.assertRegex(hint, r"^The audit cannot trace [^.]+\. The user can configure a diff of saved outputs\.$")
+                self.assertNotRegex(hint, r"(?i)\b(remove|rewrite|replace|simplify|drop|change|edit|delete|use)\b")
+
+    def test_shape_error(self):
+        from sqlwhy.agent import CheckError, run_checks
+
+        self.shape_query()
+        project = self.scope[1]
+        self.assertEqual(run_checks(project, ["before"])["failed_checks"], 0)
+        with self.assertRaises(CheckError) as caught:
+            run_checks(project)
+        error = caught.exception
+        self.assertNotIn("marker_", str(error).lower())
+        self.assertEqual(error.reason, "expression")
+        self.assertEqual(error.retry, {"names": ["after"], "limit": 3})
+        reply = subprocess.run([*CMD, *self.scope, "--call", TOOL], input=b"{}", capture_output=True, timeout=60)
+        self.assertEqual((reply.returncode, reply.stdout), (2, b""))
+        self.assertNotIn(b"marker_", reply.stderr.lower())
+        self.assertEqual(json.loads(reply.stderr), dict(schema_version=1, error=str(error),
+                                                       retry=error.retry, reason=error.reason))
+
     def unsupported_query(self):
         self.sql.write_text("EXPLAIN SELECT id FROM orders WHERE id = 'private_literal'")
 
@@ -61,6 +96,7 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual((err.returncode, err.stdout), (2, b""))
         failure = json.loads(err.stderr)
         self.assertEqual(failure["retry"], {"names": ["after"], "limit": 3})
+        self.assertNotIn("reason", failure)
         self.assert_unsupported_query(failure["error"])
         self.assertNotIn(b"private_literal", err.stderr)
 
@@ -103,5 +139,16 @@ class AgentCliTests(unittest.TestCase):
                 self.assertIsNone(failure.structuredContent)
                 self.assert_unsupported_query(failure.content[0].text)
                 self.assertNotIn("private_literal", str(failure))
+                self.shape_query()
+                shape = await client.call_tool(TOOL, {})
+                self.assertTrue(shape.isError)
+                self.assertIsNone(shape.structuredContent)
+                self.assertNotIn("marker_", str(shape).lower())
+                message = shape.content[0].text
+                self.assertIn("Reason: expression. The audit cannot trace this expression.", message)
+                self.assertIn("The user can configure a diff of saved outputs.", message)
+                self.assertEqual(json.loads(message.split("Retry with ")[1]), {"names": ["after"], "limit": 3})
         logs.seek(0)
-        self.assertNotIn("private_literal", logs.read())
+        output = logs.read()
+        self.assertNotIn("private_literal", output)
+        self.assertNotIn("marker_", output.lower())

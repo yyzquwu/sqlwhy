@@ -1,9 +1,10 @@
+import pickle
 from dataclasses import FrozenInstanceError
 
 import duckdb
 import pytest
 
-from sqlwhy.query import parse_query
+from sqlwhy.query import UnsupportedSQLShape, parse_query
 
 
 def test_plain_select_and_trailing_comment():
@@ -96,3 +97,16 @@ def test_predicate_retains_duckdb_list_membership_and_comments():
 def test_rejects_unsupported_sql(sql, reason):
     with pytest.raises(ValueError, match=reason):
         parse_query(sql)
+
+
+@pytest.mark.parametrize("args", [(), ("a",), ("a", "b")])
+def test_shape_exception_args(args):
+    error = UnsupportedSQLShape(*args)
+    assert error.args == args and error.reason == "other"
+    assert str(error) == str(ValueError(*args))
+    restored = pickle.loads(pickle.dumps(UnsupportedSQLShape(*args, reason="source")))
+    assert restored.args == args and restored.reason == "source"
+
+
+def test_cast_syntax_remains_supported():
+    parse_query("SELECT CAST(id AS INT), TRY_CAST(id AS INT), id::INT FROM orders")

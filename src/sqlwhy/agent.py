@@ -18,11 +18,29 @@ _AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "violati
 _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
          "decreased_keys", "modified_keys", "changed_keys")
 
+_DIFF_HINT = " The user can configure a diff of saved outputs."
+_SHAPE_HINTS = {
+    "distinct": "The audit cannot trace DISTINCT." + _DIFF_HINT,
+    "group_by": "The audit cannot trace GROUP BY." + _DIFF_HINT,
+    "set_operation": "The audit cannot trace set operations." + _DIFF_HINT,
+    "multiple_joins": "The audit cannot trace multiple joins in one step." + _DIFF_HINT,
+    "join_type": "The audit cannot trace this join type." + _DIFF_HINT,
+    "join_condition": "The audit cannot trace this join condition." + _DIFF_HINT,
+    "window_function": "The audit cannot trace window functions or named windows." + _DIFF_HINT,
+    "aggregate": "The audit cannot trace aggregates." + _DIFF_HINT,
+    "expression": "The audit cannot trace this expression." + _DIFF_HINT,
+    "key_projection": "The audit cannot trace the source key through this projection." + _DIFF_HINT,
+    "cte": "The audit cannot trace this CTE structure." + _DIFF_HINT,
+    "source": "The audit cannot trace this table source." + _DIFF_HINT,
+    "other": "The audit cannot trace this query shape." + _DIFF_HINT,
+}
+
 
 class CheckError(ValueError):
     """A configured check could not run. Retry with run_checks(project, **error.retry)."""
 
-    def __init__(self, message, name, limit):
+    def __init__(self, message, name, limit, *, reason=None):
+        self.reason = reason
         self.retry = {"names": [name], "limit": limit}
         super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
 
@@ -40,7 +58,9 @@ def _suite(project):
     try:
         checks, connect = _load_project(project, read_sql=False)
     except (OSError, TypeError, ValueError):
-        raise ValueError("Cannot load the configured project. Check its TOML and file access.") from None
+        checks = None
+    if checks is None:
+        raise ValueError("Cannot load the configured project. Check its TOML and file access.")
     if len(checks) > MAX_CHECKS or any(len(name) > MAX_NAME for name, _, _ in checks):
         raise ValueError(f"Configure at most {MAX_CHECKS} checks with names up to {MAX_NAME} characters.")
     return checks, connect
@@ -116,21 +136,35 @@ def run_checks(project, names=None, *, limit=3) -> dict:
             raise ValueError("Unknown check name. Use exact names from list_checks.")
 
     try:
-        for name, kind, args in checks:
-            if kind == "audit":
-                try:
-                    args["sql"] = load_sql(args["sql"])
-                    args["_sample_inputs"] = False
-                except (OSError, ValueError) as err:
-                    raise _CheckFailure(name, err) from err
-        report = _run_checks(checks, connect, limit)
-        return dict(schema_version=1, failed_checks=report["failed_checks"],
-                    checks=[_summary(row) for row in report["checks"]])
+        return _execute(checks, connect, limit)
     except Exception as failure:
-        err = failure.error if isinstance(failure, _CheckFailure) else failure
-        message = ("Unsupported audit query shape. Check the configured SQL and key projection."
-                   if isinstance(err, UnsupportedSQLShape) else
-                   "Cannot execute checks. Verify configured sources, queries and columns.")
-        if isinstance(failure, _CheckFailure) and _check_specific(err):
-            raise CheckError(message, failure.name, limit) from None
-        raise ValueError(message) from None
+        error = _execution_error(failure, limit)
+    # Keep the private exception and loaded SQL out of the public traceback.
+    del checks, connect
+    raise error
+
+
+def _execution_error(failure, limit):
+    err = failure.error if isinstance(failure, _CheckFailure) else failure
+    if isinstance(err, UnsupportedSQLShape):
+        message = "Unsupported audit query shape. Check the configured SQL and key projection."
+        reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
+    else:
+        message = "Cannot execute checks. Verify configured sources, queries and columns."
+        reason = None
+    if isinstance(failure, _CheckFailure) and _check_specific(err):
+        return CheckError(message, failure.name, limit, reason=reason)
+    return ValueError(message)
+
+
+def _execute(checks, connect, limit):
+    for name, kind, args in checks:
+        if kind == "audit":
+            try:
+                args["sql"] = load_sql(args["sql"])
+                args["_sample_inputs"] = False
+            except (OSError, ValueError) as err:
+                raise _CheckFailure(name, err) from err
+    report = _run_checks(checks, connect, limit)
+    return dict(schema_version=1, failed_checks=report["failed_checks"],
+                checks=[_summary(row) for row in report["checks"]])

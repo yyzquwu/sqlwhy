@@ -56,6 +56,8 @@ If one check cannot run, the agent returns an error without partial results. A m
 
 The JSON command puts these arguments in `retry` on stderr. MCP includes them in the error text. In Python, catch `sqlwhy.agent.CheckError` as `err` and call `run_checks(project, **err.retry)`. Project, connection and resource errors omit the retry arguments.
 
+For unsupported audit queries, Python exposes `err.reason` and JSON includes `reason` alongside `retry` (for example, `expression` for unsupported scalar expressions). The [reason code](docs/contracts.md#agent-errors) describes an audit limit, not a defect in the report, and MCP suggests a user-configured diff of saved outputs alongside the code.
+
 For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) client, install `python -m pip install ".[mcp]"` from this checkout. Set the executable and project paths in the client's stdio configuration.
 
 ```json
