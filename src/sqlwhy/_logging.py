@@ -2,19 +2,29 @@
 
 import logging
 from contextlib import contextmanager
-from threading import get_ident
+from threading import local
+
+
+class _Suppression(local):
+    depth = 0
+
+
+_suppression = _Suppression()
+
+
+def _allow_sqlglot_log(record):
+    return _suppression.depth == 0
+
+
+# Logging iterates the live filter list. Removing a per-call filter can skip
+# another caller's filter while SQLGlot is logging the original SQL.
+logging.getLogger("sqlglot").addFilter(_allow_sqlglot_log)
 
 
 @contextmanager
 def suppress_sqlglot_logs():
-    # SQLGlot can log the original SQL before rejecting it. Leave unrelated callers' logs alone.
-    log, caller = logging.getLogger("sqlglot"), get_ident()
-
-    def other_thread(record):
-        return get_ident() != caller
-
-    log.addFilter(other_thread)
+    _suppression.depth += 1
     try:
         yield
     finally:
-        log.removeFilter(other_thread)
+        _suppression.depth -= 1
