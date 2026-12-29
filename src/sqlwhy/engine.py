@@ -484,7 +484,8 @@ class _BoundChain:
 def _bind_chain(connection, steps, key, key_column=_key_columns):
     """Track an unambiguous direct key through DuckDB's bound output names."""
     statement = None
-    if any(step.query.order_start is not None for step in steps):
+    ordered = [step for step in steps if step.query.order_start is not None]
+    if ordered:
         statement = steps[-1].statement_sql
         # A sort in any earlier CTE can force unrelated rows to be evaluated
         # when a later stage runs in isolation. Audit examples use this plan too.
@@ -494,6 +495,9 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
     for step in steps:
         plan, prefix = step.query, step.prefix_sql
         try:
+            if step.is_lookup:
+                connection.execute(f"DESCRIBE {step.statement_sql}")
+                continue
             source_names = _columns(connection, plan.base_sql, prefix)
             if bound:
                 if len(source_names) != len(report):
@@ -524,8 +528,17 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
             raise type(err)(f"{_label(step.name)}: {err}") from err
         bound.append((step, key_col))
 
-    if statement is not None:
-        connection.execute(f"DESCRIBE {statement}")
+    if ordered:
+        try:
+            connection.execute(f"DESCRIBE {statement}")
+        except duckdb.BinderException:
+            # The unsorted steps bound successfully. Locate the failing ORDER BY.
+            for step in ordered:
+                try:
+                    connection.execute(f"DESCRIBE {step.statement_sql}")
+                except duckdb.BinderException as err:
+                    raise type(err)(f"{_label(step.name)}: {err}") from err
+            raise
     relations = tuple(
         name for step in steps
         for name in (step.name, step.query.base_name, *(join.right_name for join in step.query.joins))
@@ -554,6 +567,8 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
             if run[0]["after"] != stages[-1]["after"]:
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")
             run = run[1:]
+        if step.lookup_cte is not None:
+            run[0]["lookup_cte"] = step.lookup_cte
         stages.extend({**stage, "cte": step.name} for stage in run)
     return _trace_result(key, value, stages)
 

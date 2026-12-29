@@ -1,6 +1,6 @@
-"""Plan a linear chain of ordinary DuckDB SELECTs without rewriting them."""
+"""Follow the audited rows through ordinary DuckDB SELECTs without rewriting them."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 from sqlglot.errors import TokenError
@@ -16,6 +16,8 @@ class ChainStep:
     _sql: str
     _prefix_end: int
     _start: int
+    is_lookup: bool = False
+    lookup_cte: str | None = None
 
     @property
     def prefix_sql(self) -> str:
@@ -67,25 +69,56 @@ def _body_end(tokens, start, name):
     raise ValueError(f"{_label(name)}: missing closing parenthesis")
 
 
+def _is_import(q):
+    return not q.joins and q.where_sql is None and q.order_start is None
+
+
+def _check_alias(step, alias, relation, names):
+    if alias.translate(_FOLD) in names - {relation}:
+        raise UnsupportedSQLShape(f"{_label(step.name)}: Choose a table alias that does not hide another CTE.",
+                                  reason="cte", _hint="alias")
+
+
 def _plan(sql, spans, names, connection):
     steps = []
     previous = None
     # Share a successful catalog check only within this report.
     check_plus = cache(_check_plus_macro)
-    for span in spans:
+    imports = {}
+    for index, span in enumerate(spans):
         step = _step(sql, *span, connection, check_plus)
         q = step.query
         label = _label(step.name)
         base = q.base_name.translate(_FOLD)
-        if previous is None:
-            if not q.base_qualified and base in names:
-                raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}. Qualify the physical table.",
+        if imports and index == 2:
+            if len(q.joins) > 1:
+                raise UnsupportedSQLShape(f"{label}: Join the two imports once. Move extra joins to later CTEs.",
+                                          reason="multiple_joins", _hint="import_join")
+            right = q.right_name.translate(_FOLD) if q.joins else None
+            if q.base_qualified or q.right_qualified or {base, right} != imports.keys():
+                raise UnsupportedSQLShape(f"{label}: Join the two import CTEs once using their unqualified names.",
                                           reason="cte")
-        elif q.base_qualified or base != previous.translate(_FOLD):
-            raise UnsupportedSQLShape(f"{label}: FROM must reference preceding CTE {previous!r}, got {q.base_sql}",
-                                      reason="cte")
+            _check_alias(step, q.base_alias, base, names)
+            _check_alias(step, q.right_alias, right, names)
+            # Bind both imports in declaration order, tracing only the left input.
+            lookup = imports[right]
+            steps[lookup] = replace(steps[lookup], is_lookup=True)
+            step = replace(step, lookup_cte=steps[lookup].name)
+        elif previous is None or q.base_qualified or base != previous.translate(_FOLD):
+            physical = q.base_qualified or base not in names
+            if not physical and (previous is None or (step.name and base == step.name.translate(_FOLD))):
+                raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}. Qualify the physical table.",
+                                          reason="cte", _hint="cte_table")
+            if index == 1 and physical and len(spans) >= 4 and _is_import(steps[0].query) and _is_import(q):
+                for i, item in enumerate((steps[0], step)):
+                    name = item.name.translate(_FOLD)
+                    _check_alias(item, item.query.base_alias, name, names)
+                    imports[name] = i
+            elif previous is not None:
+                raise UnsupportedSQLShape(
+                    f"{label}: FROM must reference preceding CTE {previous!r}, got {q.base_sql}", reason="cte")
         for join in q.joins:
-            if join.right_qualified or join.right_name.translate(_FOLD) not in names:
+            if step.lookup_cte or join.right_qualified or join.right_name.translate(_FOLD) not in names:
                 continue
             raise UnsupportedSQLShape(f"{label}: JOIN must use a physical lookup table, got CTE {join.right_name!r}",
                                       reason="cte")
@@ -95,7 +128,7 @@ def _plan(sql, spans, names, connection):
 
 
 def parse_chain(sql: str, *, connection=None) -> tuple[ChainStep, ...] | None:
-    """Validate every SELECT and return ordered CTE steps followed by the final SELECT."""
+    """Validate every SELECT and return the audited path through the final SELECT."""
     try:
         tokens = _DUCKDB.tokenize(sql)
     except TokenError as e:

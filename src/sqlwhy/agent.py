@@ -42,6 +42,9 @@ _DETAIL_HINTS = {
     "missing_condition": "Ask the owner for a JOIN with ON or USING.",
     "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
     "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
+    "cte_table": "Ask the owner for a schema-qualified table name when a physical table shares a CTE name.",
+    "import_join": "Ask the owner to join the two imports once and to move other joins to later CTEs.",
+    "alias": "Ask the owner to choose table aliases that do not hide other CTE names.",
     "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
     "plus": _PlusMacroError.message + " " + _DIFF_HINT,
 }
@@ -62,6 +65,7 @@ _SHAPE_HINTS = {
     "other": "Cannot trace this query shape. " + _DIFF_HINT,
 }
 _INPUT_HINTS = {
+    "cte": "Input audits require a single SELECT without WITH. For ungrouped reports omit before_group_by.",
     "qualify": ("QUALIFY refused. Ask the owner for a query before window functions without before_group_by. "
                 "Rows only, not ranks."),
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",

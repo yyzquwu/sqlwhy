@@ -8,6 +8,7 @@ import pytest
 
 import sqlwhy.audit as audit
 from sqlwhy import audit_rows, trace_row
+from sqlwhy.query import UnsupportedSQLShape
 
 
 @pytest.fixture
@@ -34,6 +35,59 @@ SELECT b.id AS "report key", s.status
 FROM paid AS b LEFT JOIN shipped s ON b.id = s.id
 WHERE s.status IS NULL OR s.status IN ('sent', 'pending');
 '''
+
+
+@pytest.mark.parametrize("lookup_first", [False, True])
+@pytest.mark.parametrize("join", ["LEFT JOIN p USING (id)", "INNER JOIN p ON o.id = p.id"])
+def test_imports_follow_the_join_left_side(con, lookup_first, join):
+    imports = ['"Sales data" AS (SELECT * FROM orders)', 'p AS (SELECT id, status FROM payments)']
+    if lookup_first:
+        imports.reverse()
+    sql = f"""
+        WITH {', '.join(imports)}, enriched AS (
+            SELECT o.id AS oid, o.region, p.status FROM "sales DATA" o {join}
+        ), paid AS (SELECT * FROM enriched WHERE status = 'paid' ORDER BY oid)
+        SELECT * FROM paid
+    """
+    result = audit_rows(con, sql, ["id", "region"], 1)
+    assert (result["source_rows"], result["report_rows"], result["violation_count"]) == (5, 3, 3)
+    trace = trace_row(con, sql, ["id", "region"], [1, "A"])
+    assert trace in result["examples"]
+    assert [(s["cte"], s["stage"], s["after"]) for s in trace["stages"]] == [
+        ("Sales data", "source", 2), ("enriched", "join", 4), ("paid", "where", 2),
+    ]
+    assert trace["stages"][1]["lookup_cte"] == "p"
+
+
+@pytest.mark.parametrize("lookup, body", [
+    ("payments WHERE id > 0", "a.id FROM a JOIN b USING (id)"),
+    ("payments ORDER BY id", "a.id FROM a JOIN b USING (id)"),
+    ("payments JOIN shipped USING (id)", "a.id FROM a JOIN b USING (id)"),
+    ("payments", "a.id FROM a JOIN a other USING (id)"),
+    ("payments", "a.id FROM a JOIN shipped USING (id)"),
+    ("payments", "id FROM shipped"),
+    ("payments a", "a.id FROM a JOIN b USING (id)"),
+])
+def test_refuse_other_branches(con, lookup, body):
+    sql = f"""WITH a AS (SELECT * FROM orders), b AS (SELECT * FROM {lookup}),
+              c AS (SELECT {body}) SELECT * FROM c"""
+    with pytest.raises(UnsupportedSQLShape) as failure:
+        audit_rows(con, sql, "id", 1)
+    assert failure.value.reason == "cte"
+
+
+@pytest.mark.parametrize("lookup_first", [False, True])
+def test_qualified_imports_bind_in_declaration_order(con, lookup_first):
+    imports = ['"ORDERS" AS (SELECT * FROM main.orders)', 'payments AS (SELECT * FROM main."Payments")']
+    if lookup_first:
+        imports.reverse()
+    sql = f"WITH {', '.join(imports)}, z AS (SELECT orders.* FROM orders JOIN payments USING(id)) SELECT * FROM z"
+    assert audit_rows(con, sql, "id", 1)["report_rows"] == 5
+    with pytest.raises(duckdb.BinderException, match="CTE 'payments'"):
+        audit_rows(con, sql.replace('* FROM main."Payments"', 'missing FROM main."Payments"'), "id", 1)
+    with pytest.raises(UnsupportedSQLShape, match="CTE 'z'") as failure:
+        audit_rows(con, sql.replace("orders.*", "payments.id"), "id", 1)
+    assert failure.value.reason == "key_projection"
 
 
 def test_cte_audit_and_trace_match_native_sql(con):
