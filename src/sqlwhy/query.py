@@ -70,7 +70,6 @@ class Query:
     where_expr: exp.Expr | None
     base_qualified: bool = False
     order_start: int | None = None
-    has_coalesce: bool = False
 
     @property
     def join_sql(self):
@@ -140,7 +139,6 @@ def _column(node, star=False):
 
 
 def _scalar(expr, clause, sql):
-    has_coalesce = False
     for node in expr.walk():
         if isinstance(node, exp.Column) and not _column(node):
             raise UnsupportedSQLShape(f"{clause} column references may use one source alias as qualifier",
@@ -162,17 +160,14 @@ def _scalar(expr, clause, sql):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
             # SQLGlot also maps IFNULL, NVL and quoted calls to Coalesce.
-            # Only the bare DuckDB keyword has built-in short-circuit semantics.
             if (clause == "SELECT" and type(node) is exp.Coalesce and start is not None
                     and end is not None and name.translate(_FOLD) == "coalesce"):
-                has_coalesce = True
                 continue  # Keep validating every argument.
             raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function",
                                       reason="expression", _hint=hint)
         reason = "aggregate" if isinstance(node, exp.Filter) else "expression"
         raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions",
                                   reason=reason, _hint=hint)
-    return has_coalesce
 
 
 def _unparen(node):
@@ -448,7 +443,6 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
 
     if not stmt.expressions:
         raise ValueError("SELECT must have a projection")
-    has_coalesce = False
     aliases = {}
     for proj in stmt.expressions:
         expr = proj
@@ -464,14 +458,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
             if expr is not star and not _column(expr, star=True):
                 raise UnsupportedSQLShape("SELECT wildcards may use one source alias as qualifier")
         else:
-            has_coalesce |= _scalar(expr, "SELECT", sql)
-
-    if has_coalesce and connection is not None and connection.execute("""
-        SELECT 1 FROM system.main.duckdb_functions()
-        WHERE function_name ILIKE 'coalesce' AND function_type IN ('macro', 'table_macro') LIMIT 1
-    """).fetchone():
-        raise UnsupportedSQLShape("COALESCE is unsupported while a macro of that name exists in any catalog.",
-                                  reason="expression", _hint="coalesce_macro")
+            _scalar(expr, "SELECT", sql)
 
     where = stmt.args.get("where")
     where_columns = ()
@@ -485,6 +472,13 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     order = stmt.args.get("order")
     if order:
         _check_order(order, sql)
+
+    if connection is not None and stmt.find(exp.Coalesce) is not None and connection.execute("""
+        SELECT 1 FROM system.main.duckdb_functions()
+        WHERE function_name ILIKE 'coalesce' AND function_type IN ('macro', 'table_macro') LIMIT 1
+    """).fetchone():
+        raise UnsupportedSQLShape("COALESCE is unsupported while a macro of that name exists in any catalog.",
+                                  reason="expression", _hint="coalesce_macro")
 
     # A two-part name can bind to a STRUCT field or a table alias. Ask DuckDB
     # only after validating the SELECT, and use DESCRIBE so no rows are read.
@@ -523,7 +517,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         base_sql=_render(base), base_alias=base.alias_or_name, base_name=base.name,
         joins=tuple(parsed),
         where_sql=where_sql, where_columns=where_columns, where_expr=where.this if where else None,
-        base_qualified=len(base.parts) > 1, has_coalesce=has_coalesce,
+        base_qualified=len(base.parts) > 1,
     )
     if not defer_using:
         _bind_using(connection, plan, prefix)

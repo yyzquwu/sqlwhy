@@ -11,7 +11,6 @@ import duckdb
 from .chain import ChainStep, _label, parse_chain, trace_sql
 from .query import (
     _FOLD, Join, Query, UnsupportedSQLShape, _bind_using, _projected_keys, _with_context, needs_native_guard, parse_query,
-    projected_key,
 )
 
 _ID = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
@@ -462,27 +461,13 @@ def _trace_result(key, value, stages):
     }
 
 
-def _projection(connection, plan, names, types, source_names):
-    report = connection.execute(f"DESCRIBE {plan.statement_sql}").fetchall()
-    right = tuple(_columns(connection, join.right_sql) for join in plan.joins)
-    outputs = [col[0] for col in report]
-    indices = [projected_key(plan, name, source_names, right, outputs) for name in names]
-    if any(report[i][1] != str(kind) for i, kind in zip(indices, types, strict=True)):
-        raise UnsupportedSQLShape("Audit requires the projected source key to keep its original type.",
-                                  reason="key_projection")
-    return indices, len(report)
-
-
 def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False):
-    names, types = _key_metadata(connection, plan, key_col)
+    _, types = _key_metadata(connection, plan, key_col)
     parameters = _parameters(connection, types, value)
-    if standalone and (plan.order_start is not None or plan.has_coalesce):
-        if plan.has_coalesce:
-            _projection(connection, plan, names, types, _columns(connection, plan.base_sql))
-        else:
-            connection.execute(f"DESCRIBE {plan.statement_sql}")
+    if standalone and plan.order_start is not None:
+        connection.execute(f"DESCRIBE {plan.statement_sql}")
         _check_bindings(connection, parameters, plan)
-        _evaluate_report(connection, plan.statement_sql, ordered=not plan.has_coalesce)
+        _evaluate_ordered_report(connection, plan.statement_sql)
     return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameters, prepared))
 
 
@@ -493,16 +478,15 @@ class _BoundChain:
     indices: tuple[int, ...]
     width: int
     relations: tuple[str, ...]
-    evaluation_sql: str | None
-    has_coalesce: bool
+    ordered_sql: str | None
 
 
 def _bind_chain(connection, steps, key, key_column=_key_columns):
     """Track an unambiguous direct key through DuckDB's bound output names."""
-    has_coalesce = any(step.query.has_coalesce for step in steps)
+    statement = None
     ordered = [step for step in steps if step.query.order_start is not None]
-    statement = steps[-1].statement_sql if ordered or has_coalesce else None
     if ordered:
+        statement = steps[-1].statement_sql
         # A sort in any earlier CTE can force unrelated rows to be evaluated
         # when a later stage runs in isolation. Audit examples use this plan too.
         # Only sorts were removed. All operators were checked on the original SQL.
@@ -560,8 +544,7 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
         for name in (step.name, step.query.base_name, *(join.right_name for join in step.query.joins))
         if name is not None
     )
-    return _BoundChain(tuple(bound), types, tuple(group[0] for group in projections), len(report),
-                       relations, statement, has_coalesce)
+    return _BoundChain(tuple(bound), types, tuple(group[0] for group in projections), len(report), relations, statement)
 
 
 def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
@@ -571,21 +554,15 @@ def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
 
 def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     parameters = _parameters(connection, chain.types, value)
-    if standalone and chain.evaluation_sql is not None:
+    if standalone and chain.ordered_sql is not None:
         # Match the first stage's parameter error before reading any report rows.
         first, _ = chain.steps[0]
         _check_bindings(connection, parameters, first.query, f"{_label(first.name)}: ")
-        _evaluate_report(connection, chain.evaluation_sql, ordered=not chain.has_coalesce)
+        _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
-        try:
-            run = _trace_stages(connection, step.query, key_col, parameters, evidence, step.prefix_sql,
-                                chain.relations, f"{_label(step.name)}: ")
-        except duckdb.Error as err:
-            if not chain.has_coalesce:
-                raise
-            raise type(err)("An isolated trace can evaluate earlier projections on rows the report skipped. "
-                            "Run sqlwhy audit --limit 0 for totals.") from None
+        run = _trace_stages(connection, step.query, key_col, parameters, evidence, step.prefix_sql,
+                            chain.relations, f"{_label(step.name)}: ")
         if stages:
             if run[0]["after"] != stages[-1]["after"]:
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")
@@ -596,7 +573,7 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
     return _trace_result(key, value, stages)
 
 
-def _evaluate_report(connection, statement, ordered):
+def _evaluate_ordered_report(connection, statement):
     # An alias, position or ALL can force a fallible projection on another key.
     # Evaluate the original report before tracing just the requested key.
     try:
@@ -605,8 +582,7 @@ def _evaluate_report(connection, statement, ordered):
     except duckdb.Error as err:
         error_type = type(err)
     # Raise outside the handler so even __context__ cannot reveal another row.
-    report = "ordered report" if ordered else "report"
-    raise error_type(f"The whole {report} must run before one key can be traced. "
+    raise error_type("The whole ordered report must run before one key can be traced. "
                      "It failed. Run the report or sqlwhy audit to see the cause.")
 
 

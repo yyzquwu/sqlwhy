@@ -103,10 +103,11 @@ def test_coalesce_feeds_later_filter(con):
     assert [s["after"] for s in trace["stages"]] == [2, 4, 0]
 
 
-def test_coalesce_checks_whole_report_and_attached_macros(con):
+def test_coalesce_trace_and_attached_macro(con):
     sql = "SELECT id, COALESCE(id, CAST(region AS INT)) FROM orders"
-    with pytest.raises(duckdb.ConversionException, match="whole report"):
-        trace_row(con, sql, "id", 1)
+    assert trace_row(con, sql, "id", 1)["output_rows"] == 2
+    with pytest.raises(duckdb.ConversionException, match="whole ordered report"):
+        trace_row(con, sql + " ORDER BY 2", "id", 1)
     con.execute("ATTACH ':memory:' AS other")
     con.execute('CREATE MACRO other.main."Coalesce"(x, y) AS x')
     with pytest.raises(UnsupportedSQLShape, match="macro"):

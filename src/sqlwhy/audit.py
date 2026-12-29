@@ -5,9 +5,9 @@ import duckdb
 from .chain import _label, parse_chain
 from .engine import (
     Key, _KEY_TYPES, _bind_chain, _columns, _cte_name, _json, _key_columns, _key_metadata,
-    _prepare_chain_trace, _prepare_trace, _projection, _temporal_sql, _trace, _trace_chain,
+    _prepare_chain_trace, _prepare_trace, _temporal_sql, _trace, _trace_chain,
 )
-from .query import _FOLD, parse_query
+from .query import UnsupportedSQLShape, _FOLD, parse_query, projected_key
 
 GROUP_SCOPE = "GROUP BY input rows only (separate count per source key). Excludes totals, HAVING and grouped rows."
 _BIGINT_MAX = 2**63 - 1
@@ -141,8 +141,14 @@ def audit_rows(connection, sql: str, key: Key, expected_rows: int, limit: int = 
                 inputs += f"\nWHERE {plan.where_sql}"
             statement = _audit_sql(plan, key_col, range(len(types)), len(types), types, inputs)
         else:
-            indices, width = _projection(connection, plan, names, types, source_names)
-            statement = _audit_sql(plan, key_col, indices, width, types)
+            report = connection.execute(f"DESCRIBE {plan.statement_sql}").fetchall()
+            right = tuple(_columns(connection, join.right_sql) for join in plan.joins)
+            outputs = [col[0] for col in report]
+            indices = [projected_key(plan, name, source_names, right, outputs) for name in names]
+            if any(report[i][1] != str(kind) for i, kind in zip(indices, types, strict=True)):
+                raise UnsupportedSQLShape("Audit requires the projected source key to keep its original type.",
+                                          reason="key_projection")
+            statement = _audit_sql(plan, key_col, indices, len(report), types)
     expected = min(expected_rows, _BIGINT_MAX + 1)
     stats = connection.execute(statement, [expected, min(limit, _BIGINT_MAX), expected]).fetchone()
     source_rows, source_keys, violation_count, matched, samples, report_rows, *_ = stats
