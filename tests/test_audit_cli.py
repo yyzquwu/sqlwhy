@@ -50,6 +50,23 @@ def test_audit_text_shows_source_deviation_and_changed_clauses(audit_files):
     assert "WHERE p.posted" in where and "[6 -> 4]  FALSE 0, UNKNOWN 2 (SQL NULL)" in where
 
 
+@pytest.mark.parametrize("join,matches", [("JOIN", 2), ("LEFT JOIN", 1)])
+def test_audit_text_shows_only_equal_count_joins_that_remove_rows(tmp_path, join, matches):
+    db, sql = tmp_path / "warehouse.duckdb", tmp_path / "report.sql"
+    with duckdb.connect(str(db)) as con:
+        con.execute("CREATE TABLE a AS SELECT * FROM (VALUES (1, 10), (1, 20)) r(id, ref)")
+        con.execute("CREATE TABLE b AS SELECT 20 AS ref FROM range(?)", [matches])
+    sql.write_text(f"SELECT a.id FROM a {join} b ON a.ref=b.ref WHERE a.ref=10", encoding="utf-8")
+    result = cli("audit", sql, "--db", db, "--key", "id", "--expect-rows", 2)
+    assert result.returncode == 1 and not result.stderr
+    if join == "JOIN":
+        assert 'JOIN "b" ON a.ref=b.ref  [2 -> 2]' in result.stdout
+        assert "2 matched pairs and removed 1 unmatched source row." in result.stdout
+    else:
+        assert "JOIN" not in result.stdout
+    assert "WHERE a.ref=10" in result.stdout
+
+
 def test_audit_text_labels_native_filter_rejections(tmp_path):
     sql, amounts = tmp_path / "report.sql", tmp_path / "amounts.csv"
     sql.write_text("SELECT id FROM amounts WHERE valid AND CAST(amount AS INTEGER) > 0", encoding="utf-8")

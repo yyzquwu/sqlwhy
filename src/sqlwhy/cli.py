@@ -206,9 +206,11 @@ def _show_audit(result):
         if source["after"] != expected:
             print(f"  {_clause(source)}  [source count already differs: {source['after']}]")
         for stage in stages:
-            if stage["before"] == stage["after"]:
-                continue
             detail = ""
+            if stage["before"] == stage["after"]:
+                if not stage.get("removed_source_rows"):
+                    continue
+                detail = f"  {stage['detail']}"
             if truth := stage.get("truth_counts"):
                 detail = (f"  {truth['UNCLASSIFIED']} unclassified" if "UNCLASSIFIED" in truth else
                           f"  FALSE {truth['FALSE']}, UNKNOWN {truth['UNKNOWN']} (SQL NULL)")
