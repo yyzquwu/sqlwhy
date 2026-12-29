@@ -242,20 +242,47 @@ def _after_table(table, tokens):
     return next((i for i, token in enumerate(tokens) if token.start > last_end), len(tokens))
 
 
+def _using_parse_error(tokens, error):
+    """SQLGlot rejects some malformed lists before producing a Join."""
+    in_join = False
+    in_list = False
+    for token in tokens:
+        if token.token_type == TT.JOIN:
+            in_join = True
+        if in_join and token.token_type == TT.USING:
+            in_list = True
+        if (token.line, token.col) == (error["line"], error["col"]):
+            return in_list
+        if token.token_type == TT.R_PAREN:
+            in_list = False
+    return False
+
+
+def _using_syntax():
+    return UnsupportedSQLShape("Expected a parenthesized list of plain column names, for example USING (k).",
+                               reason="join_condition", _hint="using_syntax")
+
+
 def _using_join(join, right, kind, tokens, start, sql):
     # SQLGlot can discard qualifiers in USING. Match every original token
     # before using the identifiers to account for columns hidden by star.
     first = _after_table(right, tokens)
     columns = join.args["using"]
-    # USING ( name [, name ...] )
-    end = first + 2 * len(columns) + 1
-    if (end >= len(tokens) or tokens[first].token_type != TT.USING
-            or tokens[first + 1].token_type != TT.L_PAREN or tokens[end].token_type != TT.R_PAREN
-            or any(not isinstance(col, exp.Identifier) or col.meta.get("start") != tokens[i].start
-                   or (i + 1 < end and tokens[i + 1].token_type != TT.COMMA)
-                   for i, col in zip(range(first + 2, end, 2), columns, strict=True))):
-        raise UnsupportedSQLShape("Use plain column names in USING, present on both sides.",
-                                  reason="join_condition", _hint="using")
+    if (first + 1 >= len(tokens) or tokens[first].token_type != TT.USING
+            or tokens[first + 1].token_type != TT.L_PAREN):
+        raise _using_syntax()
+    end = first + 2
+    for index, column in enumerate(columns):
+        if (end >= len(tokens) or not isinstance(column, exp.Identifier)
+                or column.meta.get("start") != tokens[end].start):
+            raise _using_syntax()
+        end += 1
+        if end < len(tokens) and tokens[end].token_type == TT.COMMA:
+            end += 1  # DuckDB also accepts a comma after the last name.
+        elif index + 1 < len(columns):
+            raise _using_syntax()
+    if end >= len(tokens) or tokens[end].token_type != TT.R_PAREN:
+        raise _using_syntax()
     clause = sql[tokens[start].start:tokens[end].end + 1]
     condition = sql[tokens[first].start:tokens[end].end + 1]
     using = frozenset(col.name.translate(_FOLD) for col in columns)
@@ -263,8 +290,18 @@ def _using_join(join, right, kind, tokens, start, sql):
                 len(right.parts) > 1, condition, using), end + 1
 
 
+def _bind_using(connection, plan, prefix):
+    if connection is None or not plan.joins or not plan.joins[0].using:
+        return
+    try:
+        connection.execute(f"DESCRIBE {prefix}SELECT * FROM {plan.base_sql} {plan.join_sql}")
+    except duckdb.BinderException as err:
+        raise UnsupportedSQLShape(f"{err} Check the USING names and comparison types on both sides.",
+                                  reason="join_condition", _hint="using") from err
+
+
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
-                before_group_by=False) -> Query:
+                before_group_by=False, defer_using=False) -> Query:
     """Extract one SELECT while preserving the original join and filter semantics."""
     try:
         tokens = _DUCKDB.tokenize(sql)
@@ -274,6 +311,8 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
             raise ValueError("Expected exactly one SELECT statement")
         stmt, = _DUCKDB.parser().parse(tokens, sql)
     except ParseError as e:
+        if _using_parse_error(tokens, e.errors[0]):
+            raise _using_syntax() from e
         raise ValueError(f"Invalid DuckDB SQL: {e.errors[0]['description']}") from e
     except TokenError as e:
         raise ValueError(f"Invalid DuckDB SQL: {e}") from e
@@ -308,6 +347,8 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     token_types = {t.start: t.token_type for t in tokens}
     base = _table(src.this, "FROM", token_types)
     joins = stmt.args.get("joins", [])
+    if any(join.args.get("using") == [] for join in joins):
+        raise _using_syntax()
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         if any(join.args.get("using") for join in joins):
             raise UnsupportedSQLShape("Mixed joins can leave ambiguous USING columns. Use one join per CTE.",
@@ -397,21 +438,14 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
                  if tokens[i].token_type == TT.WHERE and tokens[i - 1].token_type != TT.DOT), end)
     if parsed:
         if start != stop:
-            raise UnsupportedSQLShape("Use a plain USING list on each join.", reason="join_condition", _hint="using")
-        if connection is not None:
-            try:
-                clauses = " ".join(step.sql for step in parsed)
-                connection.execute(f"DESCRIBE {prefix}SELECT * FROM {_render(base)} {clauses}")
-            except duckdb.BinderException as err:
-                raise UnsupportedSQLShape(f"{err} Check the USING names and comparison types on both sides.",
-                                          reason="join_condition", _hint="using") from err
+            raise _using_syntax()
     elif joins:
         on_sql = sql[tokens[start + 1].start:tokens[stop - 1].end + 1]
         right_sql = _render(right)
         parsed.append(Join(f"{kind.upper()} JOIN {right_sql} ON {on_sql}", kind, right_sql,
                            right.alias_or_name, right.name, len(right.parts) > 1, f"ON {on_sql}", frozenset()))
     where_sql = sql[tokens[stop + 1].start:tokens[end - 1].end + 1] if where else None
-    return Query(
+    plan = Query(
         sql=sql, statement_sql=sql[:tokens[-1].end + 1], projections=tuple(stmt.expressions),
         order_start=tokens[end].start if order else None,
         base_sql=_render(base), base_alias=base.alias_or_name, base_name=base.name,
@@ -419,6 +453,9 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         where_sql=where_sql, where_columns=where_columns, where_expr=where.this if where else None,
         base_qualified=len(base.parts) > 1,
     )
+    if not defer_using:
+        _bind_using(connection, plan, prefix)
+    return plan
 
 
 def projected_key(plan: Query, key_name: str, source_names, right_names, output_names) -> int:
@@ -434,8 +471,15 @@ def _projected_keys(plan: Query, key_names, source_names, right_names, output_na
         expr = _unparen(proj.this if isinstance(proj, exp.Alias) else proj)
         if isinstance(expr, exp.Star):
             origins.extend(name.translate(_FOLD) in keys for name in source_names)
+            # A virtual rowid participates in USING but has no star slot.
+            # DuckDB emits the first visible member of each merged group.
+            visible = {name.translate(_FOLD) for name in source_names}
             for join, columns in zip(plan.joins, right_names, strict=True):
-                origins.extend(False for name in columns if name.translate(_FOLD) not in join.using)
+                for name in columns:
+                    folded = name.translate(_FOLD)
+                    if folded not in join.using or folded not in visible:
+                        origins.append(False)
+                    visible.add(folded)
         elif isinstance(expr, exp.Column) and isinstance(expr.this, exp.Star):
             if expr.table.translate(_FOLD) == base:
                 origins.extend(name.translate(_FOLD) in keys for name in source_names)

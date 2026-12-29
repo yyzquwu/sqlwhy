@@ -108,3 +108,45 @@ def test_later_join_uses_column_introduced_on_right(db):
     example, = result["examples"]
     assert [stage["after"] for stage in example["stages"]] == [1, 2, 1]
     assert example["stages"][2]["unmatched_source_rows"] == 1
+
+
+@pytest.mark.parametrize("names", ["region,", "region,region", "region,REGION", "region,REGION,"])
+def test_using_list_preserves_spelling_and_multiplicity(db, names):
+    clause = f"JOIN payments USING ({names})"
+    sql = f"SELECT * FROM orders {clause}"
+    result = audit_rows(db, sql, "region", 1)
+    assert result["report_rows"] == len(db.execute(sql).fetchall()) == 6
+    assert result["examples"][0]["stages"][1]["clause"] == clause
+
+
+def test_virtual_rowid_first_visible_star_member(db):
+    db.execute("""
+        CREATE TABLE a(id INTEGER);
+        INSERT INTO a VALUES (10), (11);
+        CREATE TABLE b(label VARCHAR, rowid BIGINT);
+        INSERT INTO b VALUES ('first', 0), ('again', 0);
+    """)
+    sql = "SELECT *, a.id AS audit_id FROM a LEFT JOIN b USING (rowid) LEFT JOIN b c USING (rowid)"
+    rows = db.execute(sql + " ORDER BY id")
+    assert [col[0] for col in rows.description] == ["id", "label", "rowid", "label", "audit_id"]
+    assert rows.fetchall()[-1] == (11, None, 1, None, 11)
+    result = audit_rows(db, sql, "id", 1)
+    assert result["report_rows"] == 5
+    assert [s["after"] for s in result["examples"][0]["stages"]] == [1, 2, 4]
+
+
+def test_later_join_only_compares_surviving_values(db):
+    db.execute("""
+        CREATE TABLE a(k VARCHAR);
+        INSERT INTO a VALUES ('01'), ('true');
+        CREATE TABLE b(k VARCHAR);
+        INSERT INTO b VALUES ('true');
+        CREATE TABLE c(k BOOLEAN);
+        INSERT INTO c VALUES (true);
+    """)
+    sql = "SELECT * FROM a JOIN b USING (k) JOIN c USING (k)"
+    assert db.execute(sql).fetchall() == [("true",)]
+    trace = trace_row(db, sql, "k", "01")
+    assert [s["after"] for s in trace["stages"]] == [1, 0, 0]
+    assert trace["stages"][2]["unmatched_source_rows"] == 0
+    assert audit_rows(db, sql, "k", 1)["examples"] == [trace]

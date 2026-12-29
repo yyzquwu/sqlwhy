@@ -6,7 +6,7 @@ from functools import cache
 from sqlglot.errors import TokenError
 from sqlglot.tokens import TokenType as TT
 
-from .query import Query, UnsupportedSQLShape, _DUCKDB, _FOLD, _check_plus_macro, _with_context, parse_query
+from .query import Query, UnsupportedSQLShape, _DUCKDB, _FOLD, _bind_using, _check_plus_macro, _with_context, parse_query
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +33,8 @@ def _label(name):
 def _step(sql, start, end, prefix_end, name, connection, check_plus):
     try:
         prefix = sql[:prefix_end] + "\n" if prefix_end else ""
-        query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus)
+        query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus,
+                            defer_using=True)
     except ValueError as err:
         raise _with_context(err, f"{_label(name)}: {err}") from err
     return ChainStep(name, query, sql, prefix_end, start)
@@ -90,6 +91,12 @@ def _plan(sql, spans, names, connection):
                                       reason="cte")
         previous = step.name
         steps.append(step)
+    # Resolve physical lookups only after rejecting forward CTE references.
+    for step in steps:
+        try:
+            _bind_using(connection, step.query, step.prefix_sql)
+        except UnsupportedSQLShape as err:
+            raise _with_context(err, f"{_label(step.name)}: {err}") from err
     return tuple(steps)
 
 

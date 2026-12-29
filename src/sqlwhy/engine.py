@@ -155,16 +155,24 @@ def _scan(plan: Query, key_filter: str, columns: list[str], native_only=False, t
     ctes, stats = [], []
     args = 1
     # Each join consumes every row of the preceding prefix, including
-    # duplicates and null-extended rows. Keep USING native even for ANTI.
+    # duplicates and null-extended rows.
     left = plan.base_sql
     for index, step in enumerate(plan.joins):
         suffix = str(index) if index else ""
         source = _cte_name("source" + suffix, plan, relations)
         unmatched = _cte_name("unmatched" + suffix, plan, relations)
+        if index:
+            # DuckDB can push a later ANTI comparison (including casts) below
+            # a preceding INNER join. A LEFT join preserves that boundary.
+            # Every USING match has a non-NULL right value for every listed name.
+            right_key = f"{_quote(step.right_alias)}.{_quote(min(step.using))}"
+            misses = (f"{left} LEFT JOIN {step.right_sql} {step.condition}\n"
+                      f"{key_filter} AND {right_key} IS NULL")
+        else:
+            misses = f"{left} ANTI JOIN {step.right_sql} {step.condition}\n{key_filter}"
         ctes.extend([
             f"{source} AS (SELECT 1 FROM {left} {key_filter})",
-            f"{unmatched} AS (SELECT 1 FROM {left} ANTI JOIN {step.right_sql}"
-            f" {step.condition}\n{key_filter})",
+            f"{unmatched} AS (SELECT 1 FROM {misses})",
         ])
         stats.extend([f"(SELECT system.main.count(*) FROM {source})", f"(SELECT system.main.count(*) FROM {unmatched})"])
         args += 2

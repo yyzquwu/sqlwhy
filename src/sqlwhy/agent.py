@@ -27,6 +27,7 @@ _DETAIL_HINTS = {
     "eligible_group": "Ask the owner to set before_group_by = true to check rows before GROUP BY, not totals.",
     "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
     "subquery": "Cannot trace this subquery. Ask the owner for a saved-output diff of the final result.",
+    "using_syntax": "Ask the owner for parenthesized column names, for example USING (k).",
     "using": "Ask the owner to check that each USING name exists unambiguously on both sides with comparable types.",
     "plus": _PlusMacroError.message + " Ask the owner to diff saved outputs.",
 }

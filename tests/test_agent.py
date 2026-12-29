@@ -526,3 +526,29 @@ def test_ineligible_group_hint(tmp_path, sql):
     assert failure.value.reason == "group_by"
     assert "before_group_by" not in failure.value.hint
     assert "separate query before GROUP BY" in failure.value.hint
+
+
+@pytest.mark.parametrize("condition", ["USING k", "USING (o.id)", "USING ()", "USING (id + 1)"])
+def test_using_syntax_hint(tmp_path, condition):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text(f"SELECT o.id FROM orders o JOIN payments p {condition}")
+    with pytest.raises(CheckError) as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert failure.value.reason == "join_condition"
+    assert "USING (k)" in failure.value.hint
+    assert "comparable types" not in failure.value.hint
+
+
+def test_using_forward_cte_preserves_other_checks(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    (folder / "cte_broken.sql").write_text("""
+        WITH first AS (SELECT orders.id FROM orders JOIN later USING (id)),
+             later AS (SELECT id FROM first)
+        SELECT * FROM later
+    """)
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg)
+    assert failure.value.reason == "cte"
+    assert failure.value.next_call == {"names": ["after"], "limit": 3}
+    assert run_checks(cfg, **failure.value.next_call)["failed_checks"] == 0
