@@ -192,3 +192,44 @@ def test_limits_and_missing_component_in_chain(stock):
         trace_row(stock, chain, ["sku", "site"], ["x", None])
     with pytest.raises(ValueError, match="after_key"):
         diff_rows(stock, "stock", "stock", ["sku", "site"], after_key="sku")
+
+
+def test_grouped_distinct_and_diff_scopes_with_composite_keys(tmp_path, capsys):
+    # Both single-column distributions survive the swap. Only the pair identifies it.
+    (tmp_path / "stock.csv").write_text("sku,site,qty\na,east,1\na,west,2\nb,east,2\nb,west,1\n")
+    (tmp_path / "new.csv").write_text("sku,site,qty\na,east,2\na,west,1\nb,east,1\nb,west,2\n")
+    (tmp_path / "report.sql").write_text("SELECT sku, COUNT(DISTINCT site) FROM stock GROUP BY sku")
+    cfg = tmp_path / "suite.toml"
+    cfg.write_text("""version=1
+tables.stock="stock.csv"
+tables.candidate="new.csv"
+[[checks]]
+name="inputs"
+type="audit"
+sql="report.sql"
+key=["sku","site"]
+expect_rows=1
+before_group_by=true
+[[checks]]
+name="counts"
+type="diff"
+before="stock"
+after="candidate"
+key=["sku","site"]
+[[checks]]
+name="quantities"
+type="diff"
+before="stock"
+after="candidate"
+key=["sku","site"]
+value="qty"
+""")
+    audit, counts, values = _call("run_checks", {}, cfg)["checks"]
+    assert audit["type"] == "audit" and audit["passed"]
+    assert audit["result"]["source_keys"] == audit["result"]["input_rows"] == 4
+    assert audit["scope"].startswith("GROUP BY input rows only")
+    assert counts["type"] == "diff" and counts["passed"]
+    assert counts["scope"] == "Only rows per key were counted. Values were not compared."
+    assert "scope" not in values and values["result"]["modified_keys"] == 4
+    assert main(["check", str(cfg)]) == 1
+    assert capsys.readouterr().out.count(counts["scope"]) == 1

@@ -78,11 +78,11 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.3.0' sqlwhy-agent --project /absolute/p
 
 - Each run loads all configured data sources, even when you select only some checks.
 - Use up to 32 checks with names up to 128 characters. Set `limit` to 0–5 examples per check (default 3). Each example shows up to eight stage changes. Totals cover all keys.
-- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. For recognized unsupported SQL shapes and invalid audit keys, read the [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#agent-errors) and the hint in `error`. MCP includes both in its error text.
+- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. For recognized unsupported SQL shapes and invalid audit keys, read the [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#agent-errors) and the hint in `error`. MCP includes both in its error text. **After 2.3.0**, hints for grouped totals explain how to compare each measure in saved outputs.
 - A refused batch returns no results. If present, the value of `next` (MCP `Next:`) is the whole argument object for `run_checks`. Otherwise stop. Use `retry` after correcting the refused check.
 - Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. Use `err.next_call` if present. After fixing the refused check, retry with `run_checks(project, **err.retry)`.
 
-If you add a second check that uses `DISTINCT`, `run_checks` with `{}` refuses the batch and returns this `next` value to rerun `orders`:
+If you add a second check that uses `SELECT DISTINCT`, `run_checks` with `{}` refuses the batch and returns this `next` value to rerun `orders`:
 
 ```json
 {"names":["orders"],"limit":3}
@@ -108,7 +108,7 @@ sqlwhy audit report.sql --db warehouse.duckdb --key o.id --expect-rows 1
 
 For an ordinary audit, choose a key from the leftmost table and carry it through each SELECT under a unique output name. A direct rename like `o.id AS order_id` works. The expectation applies **per distinct source key**. Three source rows with the same ID that all survive count as three. All NULL keys form one group. A missing output key counts as zero. An empty source has no keys to check.
 
-**Not in 2.3.0 yet.** That version silently keeps only the last repeated flag. For stock kept per SKU and site, use `--key sku --key site` or trace one pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python, with a matching list of trace values. Each column must come from the leftmost table. NULL matches NULL in its own position. Diffs accept the same syntax with one `--after-key` per column if renamed.
+**Not in 2.3.0 yet.** That version silently keeps only the last repeated flag. For stock kept per SKU and site, use `--key sku --key site` or trace one pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python, with a matching list of trace values. Each column must come from the leftmost table. NULL matches NULL in its own position. Diffs accept the same syntax with one `--after-key` per column if renamed. For totals, [compare each measure](#compare-two-report-outputs).
 
 I use this check when the report has a clear rule for every key. If unpaid orders are supposed to disappear, a one-row expectation for every order would flag legitimate exclusions.
 
@@ -118,11 +118,13 @@ The CLI counts all violations in one snapshot and explains up to five failing ke
 
 If a report sums orders by customer, use `--before-group-by` to catch orders lost or duplicated by a join or filter. Choose the order ID from the leftmost table as the key, even if only the customer ID appears in the output. **A pass says nothing about totals.**
 
+Expect 1 only when every source order should reach GROUP BY exactly once. If a filter removes rows on purpose, such as a date window, [compare the grouped value](#compare-two-report-outputs) with a trusted output instead.
+
 ```sh
 sqlwhy audit revenue.sql --db warehouse.duckdb --key order_id --expect-rows 1 --before-group-by
 ```
 
-Use `before_group_by = true` in an audit check or `before_group_by=True` in `audit_rows`. This [input audit](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#optional-group-by-input-audit) requires a single SELECT with a plain final `GROUP BY`.
+Use `before_group_by = true` in an audit check or `before_group_by=True` in `audit_rows`. This [input audit](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#optional-group-by-input-audit) requires a single SELECT with a plain final `GROUP BY`. **Not in 2.3.0 yet.** Input audits accept `COUNT(DISTINCT column)` and still count duplicate input rows.
 
 ## Trace one ID
 
@@ -142,14 +144,18 @@ The second command passes. Substitute `examples/payments_fanout.csv` for the pay
 
 ## Compare two report outputs
 
-Export both reports from the same data snapshot. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
+Export both reports from the same data snapshot. Include the full group key in both outputs, even if you need to add columns to the SELECT list. For example, save `SELECT id, sum(v) AS total FROM a GROUP BY id` and compare by `id`. Using the total as the key can hide totals swapped between groups.
+
+For grouped totals use `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Replace `MEASURE` with each total or other column that matters, one check each. A key-only diff counts rows per key and misses changed totals. If the output holds nothing besides the key, such as `SELECT DISTINCT id`, compare by `id` alone. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
 
 ```sh
-sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key order_id
+sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key order_id --value MEASURE
 sqlwhy diff previous_discounts current_discounts --db warehouse.duckdb --key code --value discount_amount
 ```
 
-By default the diff compares the number of rows for each key, ignoring row order. Use `--after-key` if the candidate renamed the key. Corresponding columns must have matching supported DuckDB types. Text comparisons use exact UTF-8 bytes.
+**Not in 2.3.0 yet.** When a key-only diff passes, the text output and the agent’s `scope` field say that values were not compared.
+
+Row order is ignored. Use `--after-key` if the candidate renamed the key. Corresponding columns must have matching supported DuckDB types. Text comparisons use exact UTF-8 bytes.
 
 With `--value`, sqlwhy compares how often each value occurs within a key, including duplicates and NULLs. In the Shopify fixture, the discount for `save5` changed from 10 to 5 while each report still had one row. In the JSON output, `modified_keys` is 1 and the first example identifies `save5`. [Executable comparison](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/tests/test_diff_values.py)
 
@@ -172,6 +178,8 @@ Keep recurring audits and diffs in one TOML file. Choose a DuckDB `database` or 
 | 2 | The command could not complete. Check stderr for invalid input, unsupported SQL or execution errors. |
 
 ## Python API
+
+This example requires a local `warehouse.duckdb` containing `orders(id)` and a UTF-8 `report.sql` that selects `orders.id` directly from that table.
 
 ```python
 from pathlib import Path
@@ -199,7 +207,7 @@ Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive
 
 - Audit keys, composite trace keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#python).
 - Ordinary audits (including suite checks) and traces accept `ORDER BY` in the final SELECT or a CTE. Sort by columns, output aliases, one-based positions or `ALL`, with optional `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Explicit sort expressions such as `CAST(...)` and `COLLATE` remain unsupported.
-- Only the optional input audit accepts plain `GROUP BY`. Branches, window functions, QUALIFY, DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
+- Only the optional input audit accepts plain `GROUP BY`. Branches, window functions, QUALIFY, SELECT DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
 - The trace measures row survival before projection. Unordered traces skip conversion errors in the SELECT list. With ordering, a standalone trace first evaluates the full report because a sort key can depend on a computed output. DuckDB may push a later filter ahead of an earlier cast, so a CTE can fail in isolation even when the full query succeeds. Try `audit --limit 0` for native totals alone.
 
 Use trusted local queries and deterministic sources. Traces may include source values. Review examples before sharing them. [Report an unsupported SQL shape](https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml)

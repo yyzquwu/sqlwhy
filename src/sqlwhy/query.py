@@ -229,6 +229,12 @@ def _group_boundary(stmt, tokens, sql):
             if _column(expr.this) or (isinstance(expr, exp.Count) and isinstance(expr.this, exp.Star)
                                       and not _extra(expr.this, set())):
                 continue
+            # DISTINCT applies inside COUNT only. The input query retains every joined row.
+            if isinstance(expr, exp.Count) and isinstance(expr.this, exp.Distinct):
+                distinct = expr.this
+                if (not _extra(distinct, {"expressions"}) and len(distinct.expressions) == 1
+                        and _column(distinct.expressions[0])):
+                    continue
         _scalar(expr, "SELECT", sql)
         raise UnsupportedSQLShape("Input audits require columns or simple aggregates.", reason="expression")
     boundaries = [i for i, token in enumerate(tokens) if token.token_type == TT.GROUP_BY]
@@ -336,7 +342,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         hint = "limit" if limited else None
-        if before_group_by and not stmt.args.get("group"):
+        if before_group_by and not stmt.args.get("group") and not limited and extra != "DISTINCT":
             hint = "no_group"
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason, _hint=hint)
     group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
@@ -352,14 +358,15 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         if any(join.args.get("using") for join in joins):
             raise UnsupportedSQLShape("Mixed joins can leave ambiguous USING columns. Use one join per CTE.",
-                                      reason="multiple_joins")
+                                      reason="multiple_joins", _hint="mixed")
         raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
     start = _after_table(base, tokens)
     parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
     for join in joins:
         if join.method:
-            raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type")
+            raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type",
+                                      _hint="natural" if join.method == "NATURAL" else None)
         if _extra(join, {"this", "side", "kind", "on", "using"}):
             raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason="join_type")
         if (join.side, join.kind) in {("", ""), ("", "INNER")}:

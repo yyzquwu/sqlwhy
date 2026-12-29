@@ -97,6 +97,10 @@ def test_unsupported_cte_names_clause_and_suggests_diff(cmd, inputs, capsys):
     context = "Check 'Report grain': " if cmd == "check" else ""
     assert f"{context}CTE 'grouped': SELECT GROUP clauses are unsupported" in err
     assert "tables or views" in err and DIFF in err and ISSUE in err
+    assert DIFF + " --value MEASURE" in err
+    assert "full group key in both outputs" in err
+    assert "Replace MEASURE with each total or column that matters, one check each" in err
+    assert "counts rows per key and misses changed totals" in err
 
 
 @pytest.mark.parametrize(
@@ -114,6 +118,9 @@ def test_unsupported_plain_query_cte_header_and_key_projection(sql, message, inp
     Path("report.sql").write_text(sql, encoding="utf-8")
     err = cli_error(["report.sql", "--trace", "id=42", *inputs], capsys)
     assert message in err and DIFF in err and ISSUE in err
+    if sql.startswith("SELECT DISTINCT"):
+        assert DIFF + "\n" in err
+        assert "Nothing besides the key? Omit --value." in err
 
 
 @pytest.mark.parametrize(

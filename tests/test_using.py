@@ -150,3 +150,13 @@ def test_later_join_only_compares_surviving_values(db):
     assert [s["after"] for s in trace["stages"]] == [1, 0, 0]
     assert trace["stages"][2]["unmatched_source_rows"] == 0
     assert audit_rows(db, sql, "k", 1)["examples"] == [trace]
+
+
+def test_count_distinct_using_preserves_composite_input_counts(db):
+    sql = f'SELECT channel, COUNT(DISTINCT p."order id") FROM orders o {JOIN} GROUP BY channel'
+    assert sorted(db.execute(sql).fetchall()) == [("shop", 0), ("web", 1)]
+    result = audit_rows(db, sql, KEY, 1, before_group_by=True)
+    assert (result["source_keys"], result["input_rows"], result["violation_count"]) == (3, 4, 1)
+    example, = result["examples"]
+    assert example["target"]["value"] == [1, "US"]
+    assert [stage["after"] for stage in example["stages"]] == [1, 2]

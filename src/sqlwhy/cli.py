@@ -11,12 +11,15 @@ import duckdb
 from ._logging import suppress_sqlglot_logs
 from .audit import GROUP_SCOPE, audit_rows
 from .demo import DEMOS, open_demo, trace_flat_counts
-from .diff import diff_rows
+from .diff import _diff_scope, diff_rows
 from .engine import _KEY, trace_row
 from .files import load_sql, open_db, open_tables
 from .project import check_project
 from .query import UnsupportedSQLShape
 
+_DIFF_GUIDE = ("Include the full group key in both outputs. Repeat --key per key column. "
+               "Replace MEASURE with each total or column that matters, one check each. "
+               "Nothing besides the key? Omit --value. A key-only diff counts rows per key and misses changed totals.")
 STATUSES = ("present", "removed", "source_absent")
 
 
@@ -78,12 +81,12 @@ def _parser(command):
         output.add_argument("--markdown", action="store_true", help="print a CI job summary with counts only")
         return parser
     if command == "diff":
-        parser = _ArgumentParser(prog="sqlwhy diff", description="Compare two outputs by key multiplicity.")
+        parser = _ArgumentParser(prog="sqlwhy diff", description="Use --value MEASURE for totals. " + _DIFF_GUIDE)
         parser.add_argument("before", help="baseline table or view")
         parser.add_argument("after", help="candidate table or view")
         _inputs(parser)
         parser.add_argument("--key", action="append", required=True, help="baseline key column (same name on both sides by default)")
-        parser.add_argument("--after-key", action="append", help="candidate key column if renamed")
+        parser.add_argument("--after-key", action="append", help="if renamed, repeat for every candidate key column in order")
         parser.add_argument("--value", help="compare values in this column within each key, including duplicates")
         parser.add_argument("--limit", type=_nonnegative_int, default=5, help="maximum examples (default: 5)")
         parser.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -95,7 +98,7 @@ def _parser(command):
         "  sqlwhy report.sql --db audit.duckdb --trace orders.id=42\n"
         "  sqlwhy report.sql --table orders=orders.csv --trace orders.id=42\n"
         "  sqlwhy audit report.sql --db audit.duckdb --key orders.id --expect-rows 1\n"
-        "  sqlwhy diff previous_orders current_orders --key order_id --db audit.duckdb\n"
+        "  sqlwhy diff previous_orders current_orders --key order_id --value MEASURE --db audit.duckdb\n"
         "  sqlwhy check sqlwhy.toml\n"
         "  sqlwhy demo cte-audit\n\n"
     )
@@ -104,7 +107,7 @@ def _parser(command):
         "Commands\n"
         "  QUERY.sql   Trace one source key through a query's joins and filters.\n"
         "  audit       Check expected row counts for every source key.\n"
-        "  diff        Compare saved outputs by key, optionally checking values.\n"
+        f"  diff        Compare saved outputs with --value MEASURE. {_DIFF_GUIDE}\n"
         "  check       Run a TOML suite of audit and diff checks.\n"
         "  demo        Try a built-in example with sample data."
     )
@@ -250,13 +253,20 @@ def _show_diff(result):
                       f"[{v['before_rows']} -> {v['after_rows']}]")
     if "modified_keys" in result:
         print(f"Equal-count keys with changed values: {result['modified_keys']}")
+    elif scope := _diff_scope(result):
+        print(scope)
 
 
 def _cli_error(parser, err):
     msg = str(err)
     if isinstance(err, UnsupportedSQLShape):
-        msg += ("\n\nIf your query runs in DuckDB, save the two outputs as tables or views and compare them.\n"
-                "  sqlwhy diff BEFORE AFTER --db ... --key ...\n"
+        command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
+        if err.reason == "distinct":
+            command += "\nFor any other column add --value MEASURE."
+        else:
+            command += " --value MEASURE"
+        msg += ("\n\nSave both outputs as tables or views. "
+                f"{_DIFF_GUIDE}\n{command}\n"
                 "Report an unsupported SQL shape at "
                 "https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml")
     parser.error(msg)
@@ -290,12 +300,14 @@ def main(argv=None):
                 count = row["result"]["violation_count" if audit else "changed_keys"]
                 unit = "violation" if audit else "changed key"
                 name = html.escape(" ".join(_display(row["name"]).splitlines()))
-                scope = f" {row['scope']}" if "scope" in row else ""
+                label = row.get("scope") or _diff_scope(row["result"])
+                scope = f" {label}" if label else ""
                 print(f"- **{'PASS' if row['passed'] else 'FAIL'}**{scope} <code>{name}</code> "
                       f"({count} {unit}{'' if count == 1 else 's'})")
         else:
             for row in report["checks"]:
-                scope = f"  {row['scope']}" if "scope" in row else ""
+                label = row.get("scope") or _diff_scope(row["result"])
+                scope = f"  {label}" if label else ""
                 print(f"{'PASS' if row['passed'] else 'FAIL'}{scope}  {_display(row['name'])}")
                 if not row["passed"]:
                     (_show_audit if row["type"] == "audit" else _show_diff)(row["result"])
