@@ -7,7 +7,7 @@ import duckdb
 from ._logging import suppress_sqlglot_logs
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
-from .query import UnsupportedSQLShape
+from .query import UnsupportedSQLShape, _PlusMacroError
 
 MAX_CHECKS = 32
 MAX_NAME = 128
@@ -148,6 +148,8 @@ def _execution_error(failure, limit):
     err = failure.error if isinstance(failure, _CheckFailure) else failure
     if isinstance(err, UnsupportedSQLShape):
         message = "Unsupported audit query shape. Check the configured SQL and key projection."
+        if isinstance(err, _PlusMacroError):
+            message = "Unsupported audit query shape. " + _PlusMacroError.message
         reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
     else:
         message = "Cannot execute checks. Verify configured sources, queries and columns."
