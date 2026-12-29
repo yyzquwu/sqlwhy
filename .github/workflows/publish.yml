@@ -1,17 +1,17 @@
-name: Publish sqlwhy v2.0.0 to PyPI
+name: Publish sqlwhy v2.1.0 to PyPI
 
 on: workflow_dispatch
 
 permissions: {}
 
 concurrency:
-  group: pypi-sqlwhy-v2.0.0
+  group: pypi-sqlwhy-v2.1.0
   cancel-in-progress: false
 
 env:
   RELEASE_SHA256: |
-    1e729c46bf10e8dfff3ac84a5ae1fedbcdd99baff0f56399d429f71fb908d1fd  sqlwhy-2.0.0-py3-none-any.whl
-    fccdee57e60911c0a6d379bc3716713ec21704319c6324027c5912b7bf6a0581  sqlwhy-2.0.0.tar.gz
+    522929657b39bb0c0ef7bcf9b7a7f3926fd4406a1fa23678b2db3adf2747c116  sqlwhy-2.1.0-py3-none-any.whl
+    aaf33a1ed334c736b0de848661e2e85645169343f56073ea290bc711287b164a  sqlwhy-2.1.0.tar.gz
 
 jobs:
   verify:
@@ -27,10 +27,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=v2.0.0
+          tag=v2.1.0
           commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
             --jq '.object | select(.type == "commit") | .sha')
-          if [[ $commit != 714a0fe38d4387fc1d5e73d6e85e0a1b292876f6 ]]; then
+          if [[ $commit != 3e7ffde364c36ced96ef705087e682e01d5fb8aa ]]; then
             echo "::error::$tag does not point to the pinned release commit"
             exit 1
           fi
@@ -43,8 +43,8 @@ jobs:
           fi
 
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir release \
-            --pattern SHA256SUMS.txt --pattern sqlwhy-2.0.0-py3-none-any.whl \
-            --pattern sqlwhy-2.0.0.tar.gz
+            --pattern SHA256SUMS.txt --pattern sqlwhy-2.1.0-py3-none-any.whl \
+            --pattern sqlwhy-2.1.0.tar.gz
           cd release
           if ! printf '%s' "$RELEASE_SHA256" | cmp --silent - SHA256SUMS.txt; then
             echo "::error::The release checksum file differs from the workflow's pins"
@@ -56,10 +56,10 @@ jobs:
         id: stage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sqlwhy-v2.0.0-${{ github.run_attempt }}
+          name: sqlwhy-v2.1.0-${{ github.run_attempt }}
           path: |
-            release/sqlwhy-2.0.0-py3-none-any.whl
-            release/sqlwhy-2.0.0.tar.gz
+            release/sqlwhy-2.1.0-py3-none-any.whl
+            release/sqlwhy-2.1.0.tar.gz
           if-no-files-found: error
 
   publish:
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/sqlwhy/2.0.0/
+      url: https://pypi.org/project/sqlwhy/2.1.0/
     permissions:
       id-token: write
     steps:
@@ -109,15 +109,47 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/launcher"
           "$RUNNER_TEMP/launcher/bin/pip" install --index-url https://pypi.org/simple uv
           export PATH="$RUNNER_TEMP/launcher/bin:$PATH"
-          for attempt in 1 2 3 4; do
-            if [[ $(uvx --refresh sqlwhy --version) == 'sqlwhy 2.0.0' ]]; then break; fi
-            if [[ $attempt == 4 ]]; then exit 1; fi
-            sleep 5
-          done
+          timeout 300 python3 -u - <<'PY'
+          import http.client, json, os, subprocess, time, urllib.request
+
+          expected = {name: digest for digest, name in
+                      (line.split() for line in os.environ["RELEASE_SHA256"].splitlines())}
+
+          def ready(url, index=False):
+              headers = {"Accept": "application/vnd.pypi.simple.v1+json"} if index else {}
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as response:
+                      data = json.load(response)
+              except (OSError, http.client.HTTPException, json.JSONDecodeError) as error:
+                  print(f"Retrying {url}: {error}")
+                  return False
+              seen = set()
+              for item in data["files" if index else "urls"]:
+                  name = item["filename"]
+                  if index and not name.startswith(("sqlwhy-2.1.0-", "sqlwhy-2.1.0.")):
+                      continue
+                  if name not in expected or name in seen:
+                      raise SystemExit(f"Unexpected file on {url}: {name}")
+                  if item["hashes" if index else "digests"]["sha256"] != expected[name]:
+                      raise SystemExit(f"Wrong SHA256 on {url}: {name}")
+                  seen.add(name)
+              return seen == expected.keys()
+
+          while True:
+              release = ready("https://pypi.org/pypi/sqlwhy/2.1.0/json")
+              index = ready("https://pypi.org/simple/sqlwhy/", index=True)
+              if release and index:
+                  version = subprocess.run(["uvx", "--refresh", "sqlwhy", "--version"],
+                                           stdout=subprocess.PIPE, text=True)
+                  if version.returncode == 0 and version.stdout.strip() == "sqlwhy 2.1.0":
+                      break
+              time.sleep(5)
+          PY
           status=0
           uvx sqlwhy demo cte-audit --json > demo.json || status=$?
           [[ $status == 1 ]]
-          jq -e '.violation_count == 2 and .source_keys == 2 and .report_rows == 2' demo.json
+          jq -se 'length == 1 and (.[0] |
+            .violation_count == 2 and .source_keys == 2 and .report_rows == 2)' demo.json
 
           printf 'id\n1\n2\n' > orders.csv
           echo 'SELECT id FROM orders WHERE id = 1' > report.sql
@@ -133,12 +165,18 @@ jobs:
           expect_rows = 1
           TOML
 
-          export AGENT_PACKAGE='sqlwhy[mcp]==2.0.0'
+          export AGENT_PACKAGE='sqlwhy[mcp]==2.1.0'
           agent=(uvx --from "$AGENT_PACKAGE" sqlwhy-agent --project project.toml)
-          "${agent[@]}" --describe | jq -e '[.tools[].name] == ["list_checks", "run_checks"]'
-          "${agent[@]}" --call list_checks <<< '{}' | jq -e '[.checks[].name] == ["orders"]'
+          "${agent[@]}" --describe | jq -se '
+            length == 1 and [.[0].tools[].name] == ["list_checks", "run_checks"]'
+          "${agent[@]}" --call list_checks <<< '{}' | jq -se '
+            length == 1 and (.[0].checks | length == 1 and
+              (.[0] | .name == "orders" and .type == "audit" and .expected_rows == 1))'
           "${agent[@]}" --call run_checks <<< '{}' > result.json
-          jq -e '.failed_checks == 1 and .checks[0].result.violation_count == 1' result.json
+          jq -se 'length == 1 and (.[0] |
+            .failed_checks == 1 and (.checks | length) == 1 and
+            (.checks[0] | .name == "orders" and .type == "audit" and .passed == false and
+              .result.expected_rows == 1 and .result.violation_count == 1))' result.json
 
           uv run --no-project --with "$AGENT_PACKAGE" python - <<'PY'
           import asyncio
