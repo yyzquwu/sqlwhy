@@ -291,9 +291,10 @@ def _join_kind(join, reason):
                                   _hint="natural" if join.method == "NATURAL" else "join_type")
     if _extra(join, {"this", "side", "kind", "on", "using"}):
         raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason=reason, _hint="join_type")
-    # SQLGlot represents a comma as a join without a kind or condition.
+    # A single comma must reach the right-hand source and alias checks first.
     kind = join.kind
-    if not kind and not join.side and not join.args.get("on") and not join.args.get("using"):
+    if (reason == "multiple_joins" and not kind and not join.side
+            and not join.args.get("on") and not join.args.get("using")):
         kind = "CROSS"
     if (join.side, kind) in {("", ""), ("", "INNER")}:
         return "inner"
@@ -403,6 +404,10 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         join_reason = "multiple_joins"
     if any(join.args.get("using") == [] for join in joins):
         raise _using_syntax(join_reason)
+    start = _after_table(base, tokens)
+    # SQLGlot turns a bare JOIN without a condition into CROSS JOIN.
+    if len(joins) == 1 and joins[0].kind == "CROSS" and tokens[start].token_type == TT.JOIN:
+        raise UnsupportedSQLShape("JOIN needs ON or USING.", reason=join_reason, _hint="missing_condition")
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
         split = ("Alternatively, check a separate ungrouped query with one join per CTE without --before-group-by."
@@ -413,7 +418,6 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
                   if before_group_by else "Use one join per CTE.")
         raise UnsupportedSQLShape(f"Mixed joins can leave ambiguous USING columns. {advice}",
                                   reason="multiple_joins", _hint="mixed")
-    start = _after_table(base, tokens)
     parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
     for join, kind in zip(joins, kinds, strict=True):
@@ -426,9 +430,12 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
             step, start = _using_join(join, right, kind, tokens, start, sql)
             parsed.append(step)
             continue
-        start = _after_table(right, tokens)
         if join.args.get("on") is None:
+            if tokens[start].token_type == TT.COMMA:
+                raise UnsupportedSQLShape("CROSS JOIN is unsupported. Only INNER JOIN and LEFT JOIN are supported",
+                                          reason="join_type")
             raise UnsupportedSQLShape(_ON_ERROR, reason="join_type")
+        start = _after_table(right, tokens)
         _check_on(join.args["on"])
 
     if not stmt.expressions:

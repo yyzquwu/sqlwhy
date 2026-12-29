@@ -39,6 +39,7 @@ _DETAIL_HINTS = {
     "using_syntax": "Ask the owner for parenthesized column names, for example USING (k).",
     "using": "Ask the owner to check that each USING name exists unambiguously on both sides with comparable types.",
     "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
+    "missing_condition": "Ask the owner for a JOIN with ON or USING.",
     "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
     "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
     "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
@@ -232,7 +233,7 @@ def _execution_error(failure, limit, checks):
         args = next((params for name, _, params in checks if name == failed_name), {})
         hint = _audit_hint(err, reason, args)
         grouped = reason == "group_by" or args.get("before_group_by")
-        if grouped and err._hint != "no_group" and _DIFF_HINT not in hint:
+        if grouped and err._hint not in ("no_group", "missing_condition") and _DIFF_HINT not in hint:
             hint = _DIFF_HINT + " " + hint
         hint = hint.format(diff=_DIFF_ACTION)
     else:

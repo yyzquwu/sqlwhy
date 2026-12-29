@@ -341,6 +341,9 @@ def test_bounded_stages_and_project(tmp_path):
 
 @pytest.mark.parametrize("reason, sql", [
     ("join_type", "SELECT * FROM orders o, payments p"),
+    ("source", "SELECT o.id FROM orders o, (SELECT 1) p"),
+    ("source", "SELECT o.id FROM orders o, range(2) p"),
+    ("source", "SELECT o.id FROM orders o, payments p(i)"),
     ("join_type", "SELECT * FROM orders o CROSS JOIN payments p"),
     ("expression", "SELECT CASE WHEN id > 0 THEN id END FROM orders"),
     ("expression", "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM payments)"),

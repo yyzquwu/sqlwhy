@@ -267,7 +267,7 @@ def _show_diff(result):
 
 def _cli_error(parser, err):
     msg = str(err)
-    if isinstance(err, UnsupportedSQLShape):
+    if isinstance(err, UnsupportedSQLShape) and err._hint != "missing_condition":
         command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
         if err.reason == "distinct":
             command = f"Compare a measure:\n{command} --value MEASURE\nOnly key columns:\n{command}"
