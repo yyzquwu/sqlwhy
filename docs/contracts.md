@@ -58,8 +58,13 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 
 ## Agent errors
 
-Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. The JSON error includes `reason` alongside `retry`. MCP includes the code and a fixed hint.
+Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. JSON includes `reason` and a fixed hint in `error`. MCP includes the same code and hint in its error text.
 
+A refused batch returns no results. Run `next` (MCP `Next:`, Python `err.next_call`) if present. It keeps the original limit and all other selected checks, including earlier ones. Otherwise stop. Use `retry` for the refused check after correction. Errors without a reason retain their existing retry behavior.
+
+The 2.1.0 codes remain stable. LIMIT/OFFSET still report `other` and expression subqueries report `expression`, with more specific hints. Input checks cannot verify totals, ranks or top-N membership.
+
+- `invalid_key` identifies missing, malformed, composite or unknown audit source keys on selection. A source key lost in projection still reports `key_projection`.
 - `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. DuckDB aggregates the parser does not recognize, such as `product`, also report `expression` unless they have a `FILTER` clause.
 - `aggregate` covers aggregates the parser recognizes and any call with `FILTER`.
 - `window_function` covers window functions and named window definitions, even when unused.

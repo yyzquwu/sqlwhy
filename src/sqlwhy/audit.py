@@ -56,7 +56,7 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
 
 
 def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 5, *,
-               _sample_inputs=True) -> dict:
+               _sample_inputs=True, _key_resolver=None) -> dict:
     """Count all source-key violations and trace at most `limit` examples in key order.
 
     Use a DuckDB transaction if concurrent writes could change data between the
@@ -68,7 +68,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
 
     steps = parse_chain(sql, connection=connection)
     if steps is not None:
-        chain = _bind_chain(connection, steps, key)
+        chain = _bind_chain(connection, steps, key, _key_resolver or _key_column)
         base, key_col = chain.steps[0]
         key_type = chain.key_type
         if key_type.id not in _KEY_TYPES:
@@ -77,9 +77,11 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
                                steps[-1].statement_sql, chain.relations)
     else:
         plan = parse_query(sql, connection=connection)
-        key_col = _key_column(plan, key)
+        source_names = _columns(connection, plan.base_sql) if _key_resolver else None
+        key_col = (_key_resolver or _key_column)(plan, key, source_names)
         key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
-        source_names = _columns(connection, plan.base_sql)
+        if source_names is None:
+            source_names = _columns(connection, plan.base_sql)
         if key_name.translate(_FOLD) not in {name.translate(_FOLD) for name in source_names}:
             raise ValueError("Audit requires a key column exposed by the source table.")
         if key_type.id not in _KEY_TYPES:

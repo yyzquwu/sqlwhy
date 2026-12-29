@@ -28,9 +28,10 @@ _CAST_TYPES = {
 class UnsupportedSQLShape(ValueError):
     """The query is outside the SQL shapes that sqlwhy can trace or audit."""
 
-    def __init__(self, *args, reason="other"):
+    def __init__(self, *args, reason="other", _hint=None):
         super().__init__(*args)
         self.reason = reason
+        self._hint = _hint
 
 
 class _PlusMacroError(UnsupportedSQLShape):
@@ -39,7 +40,7 @@ class _PlusMacroError(UnsupportedSQLShape):
 
 def _with_context(err, message):
     if isinstance(err, UnsupportedSQLShape):
-        return type(err)(message, reason=err.reason)
+        return type(err)(message, reason=err.reason, _hint=err._hint)
     return ValueError(message)
 
 
@@ -111,19 +112,22 @@ def _scalar(expr, clause, sql):
                                       reason="expression")
         if isinstance(node, exp.In) and _extra(node, {"this", "expressions"}):
             raise UnsupportedSQLShape(f"{clause} IN only supports a list of scalar expressions",
-                                      reason="expression")
+                                      reason="expression", _hint="subquery" if node.args.get("query") else None)
         if type(node) in _SCALARS:
             continue
         if isinstance(node, exp.AggFunc):
             raise UnsupportedSQLShape(f"{clause} does not support aggregate functions", reason="aggregate")
         if isinstance(node, exp.Window):
             raise UnsupportedSQLShape(f"{clause} does not support window functions", reason="window_function")
+        hint = "subquery" if isinstance(node, (exp.Exists, exp.Subquery)) else None
         if isinstance(node, exp.Func):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
-            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason="expression")
+            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function",
+                                      reason="expression", _hint=hint)
         reason = "aggregate" if isinstance(node, exp.Filter) else "expression"
-        raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions", reason=reason)
+        raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions",
+                                  reason=reason, _hint=hint)
 
 
 def _unparen(node):
@@ -199,7 +203,9 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     extra = _extra(stmt, {"from_", "joins", "expressions", "where", "order"})
     if extra:
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
-        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason)
+        limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
+        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason,
+                                  _hint="limit" if limited else None)
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
         raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")

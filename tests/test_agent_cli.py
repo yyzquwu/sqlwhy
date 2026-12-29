@@ -34,12 +34,30 @@ class AgentCliTests(unittest.TestCase):
         """)
 
     def test_hints_describe_audit_limits_without_report_edits(self):
-        from sqlwhy.agent import _SHAPE_HINTS
+        from sqlwhy.agent import _DETAIL_HINTS, _SHAPE_HINTS
 
-        for reason, hint in _SHAPE_HINTS.items():
+        for reason, hint in (_SHAPE_HINTS | _DETAIL_HINTS).items():
             with self.subTest(reason=reason):
-                self.assertRegex(hint, r"^The audit cannot trace [^.]+\. The user can configure a diff of saved outputs\.$")
+                self.assertIn("owner", hint)
+                self.assertLessEqual(len(hint), 110)
+                scope = {"group_by": "totals", "window_function": "ranks", "limit": "top-N membership"}
+                if reason in scope:
+                    self.assertIn("separate query before", hint)
+                    self.assertIn("not " + scope[reason], hint)
                 self.assertNotRegex(hint, r"(?i)\b(remove|rewrite|replace|simplify|drop|change|edit|delete|use)\b")
+
+    def test_key_errors_stay_plain_in_check_cli(self):
+        config = Path(self.scope[1])
+        template = config.read_text()
+        for key in ("id,id", "t.id"):
+            with self.subTest(key=key):
+                config.write_text(template.replace("o.id", key))
+                result = subprocess.run([sys.executable, "-m", "sqlwhy", "check", str(config)],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("source", result.stderr)
+                self.assertNotIn("sqlwhy diff", result.stderr)
+                self.assertNotIn("unsupported SQL shape", result.stderr)
 
     def test_shape_error(self):
         from sqlwhy.agent import CheckError, run_checks
@@ -56,8 +74,12 @@ class AgentCliTests(unittest.TestCase):
         reply = subprocess.run([*CMD, *self.scope, "--call", TOOL], input=b"{}", capture_output=True, timeout=60)
         self.assertEqual((reply.returncode, reply.stdout), (2, b""))
         self.assertNotIn(b"marker_", reply.stderr.lower())
-        self.assertEqual(json.loads(reply.stderr), dict(schema_version=1, error=str(error),
-                                                       retry=error.retry, reason=error.reason))
+        self.assertEqual(json.loads(reply.stderr), dict(schema_version=1, error=error.hint,
+                                                       retry=error.retry, reason=error.reason,
+                                                       next={"names": ["before"], "limit": 3}))
+        result = subprocess.run([*CMD, *self.scope, "--call", TOOL], capture_output=True, timeout=60,
+                                input=json.dumps(json.loads(reply.stderr)["next"]).encode(), check=True)
+        self.assertEqual(json.loads(result.stdout)["failed_checks"], 0)
 
     def ordered_errors(self):
         self.sql.with_name("orders.csv").write_text(
@@ -74,6 +96,9 @@ class AgentCliTests(unittest.TestCase):
             self.assertNotIn(b"marker_", reply.stderr)
             failure = json.loads(reply.stderr)
             self.assertEqual(failure.get("reason"), reason)
+            self.assertNotIn("next", failure)
+            if reason:
+                self.assertIn("Stop", failure["error"])
             self.assertEqual(failure["retry"], {"names": ["after"], "limit": 3})
 
     def unsupported_query(self):
@@ -162,9 +187,15 @@ class AgentCliTests(unittest.TestCase):
                 self.assertIsNone(shape.structuredContent)
                 self.assertNotIn("marker_", str(shape).lower())
                 message = shape.content[0].text
-                self.assertIn("Reason: expression. The audit cannot trace this expression.", message)
-                self.assertIn("The user can configure a diff of saved outputs.", message)
-                self.assertEqual(json.loads(message.split("Retry with ")[1]), {"names": ["after"], "limit": 3})
+                self.assertIn("Reason: expression.", message)
+                self.assertIn("saved-output diff", message)
+                self.assertIn("No results. Next includes earlier checks.", message)
+                retry = message.split("Retry after correction: ")[1].split(" Next:")[0]
+                self.assertEqual(json.loads(retry), {"names": ["after"], "limit": 3})
+                next_call = json.loads(message.split("Next: ")[1])
+                self.assertEqual(next_call, {"names": ["before"], "limit": 3})
+                result = await client.call_tool(TOOL, next_call)
+                self.assertEqual(result.structuredContent["failed_checks"], 0)
                 for sql, reason in self.ordered_errors():
                     self.sql.write_text(sql)
                     failure = await client.call_tool(TOOL, {"names": ["after"]})
@@ -173,6 +204,9 @@ class AgentCliTests(unittest.TestCase):
                     self.assertNotIn("marker_", str(failure))
                     message = failure.content[0].text
                     self.assertIn("Reason: expression." if reason else "Cannot execute checks", message)
+                    if reason:
+                        self.assertIn("Stop", message)
+                        self.assertNotIn("Next:", message)
         logs.seek(0)
         output = logs.read()
         self.assertNotIn("private_literal", output)

@@ -421,7 +421,7 @@ class _BoundChain:
     ordered_sql: str | None
 
 
-def _bind_chain(connection, steps, key):
+def _bind_chain(connection, steps, key, key_column=_key_column):
     """Track an unambiguous direct key through DuckDB's bound output names."""
     statement = None
     if any(step.query.order_start is not None for step in steps):
@@ -442,7 +442,7 @@ def _bind_chain(connection, steps, key):
                 key_names = tuple(source_names[i] for i in indices)
                 key_col = f"{_quote(plan.base_alias)}.{_quote(key_names[0])}"
             else:
-                key_col = _key_column(plan, key, source_names)
+                key_col = key_column(plan, key, source_names)
                 key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
                 key_names = (key_name,)
             report = connection.execute(f"DESCRIBE {step.statement_sql}").fetchall()

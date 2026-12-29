@@ -401,6 +401,8 @@ def test_shape_reason(tmp_path, reason, sql):
     with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
         run_checks(folder / "agent.toml", ["after"], limit=0)
     assert failure.value.reason == reason
+    assert failure.value.next_call is None
+    assert "Stop" in failure.value.hint
     assert failure.value.retry == {"names": ["after"], "limit": 0}
 
 
@@ -429,3 +431,35 @@ def test_agent_hides_guarded_audit_example_failure(tmp_path):
         run_checks(cfg)
     assert failure.value.__cause__ is failure.value.__context__ is None
     assert "PRIVATE_BAD" not in "".join(traceback.format_exception(failure.value))
+
+
+@pytest.mark.parametrize("key", [None, '""', '"o.id,private_id"', '["o.id","private_id"]', '"private_id"'])
+def test_invalid_audit_key_can_be_isolated(tmp_path, key):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    cfg.write_text(cfg.read_text().replace('key = "o.id"', '' if key is None else f'key = {key}', 1))
+    (folder / "cte_broken.sql").write_text("SELECT o.id FROM orders o")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, limit=0)
+    error = failure.value
+    assert error.reason == "invalid_key"
+    assert "private_id" not in str(error)
+    assert error.next_call == {"names": ["after"], "limit": 0}
+    assert run_checks(cfg, **error.next_call)["failed_checks"] == 0
+
+
+def test_remaining_checks_shrink_in_project_order(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    (folder / "cte_broken.sql").write_text("SELECT id FROM orders OFFSET 1")
+    (folder / "cte_report.sql").write_text("SELECT id, (SELECT 1) FROM orders")
+    with pytest.raises(CheckError) as first:
+        run_checks(cfg, ["after", "before"])
+    assert first.value.reason == "other"
+    assert "LIMIT/OFFSET" in first.value.hint
+    assert first.value.next_call == {"names": ["after"], "limit": 3}
+    with pytest.raises(CheckError) as last:
+        run_checks(cfg, **first.value.next_call)
+    assert last.value.reason == "expression"
+    assert "subquery" in last.value.hint
+    assert last.value.next_call is None
