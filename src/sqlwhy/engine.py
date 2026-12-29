@@ -53,7 +53,7 @@ def _key_column(plan: Query, key: str, source_names=None) -> str:
 def _parts(key: Key) -> tuple[str, ...]:
     if isinstance(key, str):
         return (key,)
-    if isinstance(key, (list, tuple)) and len(key) >= 2 and all(isinstance(k, str) and k.strip() for k in key):
+    if isinstance(key, (list, tuple)) and len(key) >= 2 and all(isinstance(k, str) and k for k in key):
         return tuple(key)
     raise ValueError("Use one column name or a list of at least two key columns.")
 

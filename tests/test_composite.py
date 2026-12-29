@@ -118,6 +118,14 @@ def test_saved_diff(stock):
     """).fetchall()
 
 
+def test_blank_column_name():
+    with duckdb.connect() as con:
+        con.execute('CREATE TABLE s AS SELECT 1 AS " ", 2 AS b')
+        assert diff_rows(con, "s", "s", [" ", "b"])["changed_keys"] == 0
+        with pytest.raises(ValueError, match="source column"):
+            audit_rows(con, 'SELECT " ", b FROM s', [" ", "b"], 1)
+
+
 def test_cli_project_and_agent(tmp_path, capsys):
     sql = tmp_path / "report.sql"
     sql.write_text("SELECT sku, site FROM stock WHERE site IS NOT NULL")

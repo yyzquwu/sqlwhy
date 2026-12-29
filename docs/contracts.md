@@ -58,7 +58,7 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 | `audit` | `sql`, `key`, `expect_rows` | `before_group_by` (boolean, default false) |
 | `diff` | `before`, `after`, `key` | `after_key`, `value` |
 
-Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
+Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key (unreleased). Version 2.3.0 and earlier silently keep only the last repeated flag. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
 
 An audit's key refers to the leftmost source column before any rename. A diff's key names a column of each saved output; use `after_key` for a renamed candidate column. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. A diff checks multiplicities and optionally one column's values. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
@@ -120,7 +120,7 @@ For nested sort expressions the first unsupported node in breadth-first traversa
 
 ## Python
 
-Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB, UUID, DATE and plain microsecond TIMESTAMP. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
+Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB, UUID, DATE and plain microsecond TIMESTAMP. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings (convert them to bytes before passing one to a trace), and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
 
 For DATE and plain microsecond TIMESTAMP keys, trace requires exact targets for strings and Python `date` and `datetime` objects, including subclasses such as pandas `Timestamp`. DuckDB interprets the input. DATE accepts midnight and rejects a nonzero time, offset or zone. For example, `2024-2-29 00:00` selects the leap day and `2024-2-29 12:00` raises `ValueError`. TIMESTAMP requires all fractional digits after the sixth to be zero. Use ASCII digits and a single decimal point per fraction. DuckDB’s time zone rules still apply to TIMESTAMP inputs. For years outside 1–9999, trace rejects timezone-aware objects, so pass ISO text with an offset for TIMESTAMP keys.
 
