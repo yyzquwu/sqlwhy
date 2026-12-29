@@ -90,6 +90,34 @@ def test_qualified_imports_bind_in_declaration_order(con, lookup_first):
     assert failure.value.reason == "key_projection"
 
 
+def test_coalesce_feeds_later_filter(con):
+    sql = """
+        WITH p AS (SELECT * FROM payments), o AS (SELECT * FROM orders),
+        joined AS (SELECT o.id, coalesce(p.status, 'missing') AS state FROM o LEFT JOIN p USING(id))
+        SELECT * FROM joined WHERE state = 'missing' ORDER BY state
+    """
+    result = audit_rows(con, sql, "id", 1)
+    assert result["report_rows"] == len(con.execute(sql).fetchall()) == 2
+    trace = trace_row(con, sql, "id", 1)
+    assert trace in result["examples"]
+    assert [s["after"] for s in trace["stages"]] == [2, 4, 0]
+
+
+def test_coalesce_trace_ignores_macros(con):
+    sql = "SELECT id, COALESCE(id, CAST(region AS INT)) FROM orders"
+    assert trace_row(con, sql, "id", 1)["output_rows"] == 2
+    with pytest.raises(duckdb.ConversionException, match="whole ordered report"):
+        trace_row(con, sql + " ORDER BY 2", "id", 1)
+    # DuckDB calls a macro only through the quoted name.
+    con.execute('CREATE MACRO "coalesce"(x, y) AS 99')
+    assert con.execute('SELECT COALESCE(NULL, 1), "coalesce"(NULL, 1)').fetchone() == (1, 99)
+    counts = [audit_rows(con, f"SELECT id, {value} FROM orders", "id", 1)["violation_count"]
+              for value in ("1", "coalesce(id, 1)")]
+    assert counts[0] == counts[1] > 0
+    with pytest.raises(UnsupportedSQLShape, match="function"):
+        audit_rows(con, 'SELECT id, "coalesce"(id, 1) FROM orders', "id", 1)
+
+
 def test_cte_audit_and_trace_match_native_sql(con):
     report = Counter(row[0] for row in con.execute(REPORT).fetchall())
     source = Counter(row[0] for row in con.execute("SELECT id FROM orders").fetchall())

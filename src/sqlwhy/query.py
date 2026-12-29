@@ -138,7 +138,7 @@ def _column(node, star=False):
             and not _extra(node, {"this", "table"}))
 
 
-def _scalar(expr, clause, sql):
+def _scalar(expr, clause, sql, *, coalesce=False):
     for node in expr.walk():
         if isinstance(node, exp.Column) and not _column(node):
             raise UnsupportedSQLShape(f"{clause} column references may use one source alias as qualifier",
@@ -159,6 +159,10 @@ def _scalar(expr, clause, sql):
         if isinstance(node, exp.Func):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
+            # DuckDB parses the bare keyword as an operator that no macro can replace.
+            # SQLGlot also maps IFNULL, NVL and quoted calls to Coalesce.
+            if coalesce and type(node) is exp.Coalesce and name.translate(_FOLD) == "coalesce" and start is not None:
+                continue  # Keep validating every argument.
             raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function",
                                       reason="expression", _hint=hint)
         reason = "aggregate" if isinstance(node, exp.Filter) else "expression"
@@ -454,7 +458,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
             if expr is not star and not _column(expr, star=True):
                 raise UnsupportedSQLShape("SELECT wildcards may use one source alias as qualifier")
         else:
-            _scalar(expr, "SELECT", sql)
+            _scalar(expr, "SELECT", sql, coalesce=True)
 
     where = stmt.args.get("where")
     where_columns = ()

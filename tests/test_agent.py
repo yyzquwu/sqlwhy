@@ -352,7 +352,9 @@ def test_bounded_stages_and_project(tmp_path):
     ("expression", "SELECT id FROM orders WHERE id IN (SELECT id FROM payments)"),
     ("expression", "SELECT current_date FROM orders"),
     ("expression", "SELECT power(id, 2) FROM orders"),
-    ("expression", "SELECT coalesce /* comment */ (id, 0) FROM orders"),
+    ("key_projection", "SELECT coalesce /* comment */ (id, 0) FROM orders o"),
+    ("aggregate", "SELECT id, coalesce(sum(id), 0) FROM orders o"),
+    ("expression", "SELECT id, coalesce(random(), 0) FROM orders o"),
     ("expression", "SELECT if(id > 0, id, 0) FROM orders"),
     ("expression", "SELECT extract(year FROM id) FROM orders"),
     ("expression", "SELECT position('x' IN id) FROM orders"),
@@ -552,6 +554,8 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
     ("count(*) filter(where id>0) from orders group by id", "aggregate", "aggregates"),
     ("count(distinct id+1) from orders group by id", "aggregate", "aggregates"),
     ("id+1 from orders group by id", "expression", "expression"),
+    ("coalesce(sum(id), 0) from orders group by id", "expression", "expression"),
+    ("coalesce(row_number() over (), 0) from orders group by id", "expression", "expression"),
     ("(select 1) from orders group by id", "expression", "subquery"),
 ])
 def test_group_input_refusal(tmp_path, query, reason, hint):
