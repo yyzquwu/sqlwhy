@@ -248,23 +248,6 @@ def _after_table(table, tokens):
     return next((i for i, token in enumerate(tokens) if token.start > last_end), len(tokens))
 
 
-def _using_parse_error(tokens, error):
-    """SQLGlot rejects some malformed lists before producing a Join."""
-    in_join = False
-    in_list = False
-    for index, token in enumerate(tokens):
-        if token.token_type == TT.JOIN:
-            in_join = True
-        if in_join and token.token_type == TT.USING:
-            # USING SAMPLE starts a sampling clause, not a join list.
-            in_list = not any(t.text.upper() == "SAMPLE" for t in tokens[index + 1:index + 2])
-        if (token.line, token.col) == (error["line"], error["col"]):
-            return in_list
-        if token.token_type == TT.R_PAREN:
-            in_list = False
-    return False
-
-
 def _using_syntax():
     return UnsupportedSQLShape("Expected a parenthesized list of plain column names, for example USING (k).",
                                reason="join_condition", _hint="using_syntax")
@@ -335,8 +318,6 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
             raise ValueError("Expected exactly one SELECT statement")
         stmt, = _DUCKDB.parser().parse(tokens, sql)
     except ParseError as e:
-        if _using_parse_error(tokens, e.errors[0]):
-            raise _using_syntax() from e
         raise ValueError(f"Invalid DuckDB SQL: {e.errors[0]['description']}") from e
     except TokenError as e:
         raise ValueError(f"Invalid DuckDB SQL: {e}") from e

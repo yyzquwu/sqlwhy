@@ -199,7 +199,7 @@ def test_mixed_join_type_precedes_split_advice(db, clause):
 
 
 @pytest.mark.parametrize("join", ["ON o.region=p.region", "USING(region)"])
-def test_malformed_sample_is_not_a_join_list(db, join):
-    sql = f"SELECT o.region FROM orders o JOIN payments p {join} USING SAMPLE 10% (system"
+@pytest.mark.parametrize("tail", ["USING SAMPLE 10% (system", "WHERE o.using =", "ORDER BY o.using +"])
+def test_unparseable_sql_keeps_syntax_error(db, join, tail):
     with pytest.raises(ValueError, match="Invalid DuckDB SQL"):
-        audit_rows(db, sql, "region", 1)
+        audit_rows(db, f"SELECT o.region FROM orders o JOIN payments p {join} {tail}", "region", 1)

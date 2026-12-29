@@ -560,7 +560,7 @@ def test_ineligible_group_hint(tmp_path, sql):
     assert "separate query before GROUP BY" in failure.value.hint
 
 
-@pytest.mark.parametrize("condition", ["USING k", "USING (o.id)", "USING ()", "USING (id + 1)"])
+@pytest.mark.parametrize("condition", ["USING k", "USING (o.id)", "USING ()"])
 def test_using_syntax_hint(tmp_path, condition):
     folder = copytree(DEMO.parent, tmp_path / "audit")
     (folder / "cte_report.sql").write_text(f"SELECT o.id FROM orders o JOIN payments p {condition}")
