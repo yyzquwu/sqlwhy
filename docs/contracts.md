@@ -5,9 +5,10 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 ## Upgrading from 2.0
 
 - Rerun checks if database macros shadow built-ins such as `count` or `encode`. Generated SQL now uses DuckDB’s built-ins. Diff examples and value witnesses use ascending order even with `default_order = 'DESC'`.
+- If the database defines a scalar macro named `+`, sqlwhy rejects reports using the `+` operator with reason `expression`.
 - Trace stage errors identify the stage and omit row values. Audit and suite errors from executing the full report can still include data.
 - Reports can use [ORDER BY](#report-ordering). An ordered trace runs the whole report first, so a conversion on another row can make it fail. Unsupported sort expressions can now return a specific reason code such as `expression` instead of `other`.
-- Audit and diff accept DATE and plain TIMESTAMP. Version 2.0 rounded [trace targets](#python) for DATE with a nonzero time or a zone and TIMESTAMP with nonzero digits past microseconds. These now cause CLI exit 2 or Python `ValueError`.
+- Audit and diff accept DATE and plain TIMESTAMP. Version 2.0 discarded nonzero times or zones from DATE [trace targets](#python) and extra fractional digits from TIMESTAMP targets. A nonzero time or zone on DATE or nonzero digits past microseconds on TIMESTAMP now cause CLI exit 2 or Python `ValueError`.
 
 ## Upgrading from 1.x
 
@@ -87,6 +88,6 @@ Generated SQL binds built-in functions to `system.main`. Audit and diff examples
 
 The source distribution provides two offline adoption examples beyond the trace parser's SQL subset. The QuickBooks example compares a full pre-fix compilation with a local INNER-to-LEFT repair on synthetic staging data and finds the restored debit and credit for payment 1. The Shopify example compares the compiled query with a local shipping rollup and finds a value change for `save5`. Run `python -m pytest -q tests/test_diff.py tests/test_diff_values.py` after installing the test extra.
 
-The public imports are `trace_row(connection, sql, key, value)`, `audit_rows(connection, sql, key, expected_rows, limit=5)`, `diff_rows(connection, before, after, key, *, after_key=None, value=None, limit=5)` and `check_project(path, *, limit=5)`. They return dictionaries. Callers of the first three own their DuckDB connection and transaction. When data can change concurrently, start a read-only transaction before obtaining counts and examples. The CLI and `check_project` handle the transaction for you.
+The public imports are `trace_row(connection, sql, key, value)`, `audit_rows(connection, sql, key, expected_rows, limit=5)`, `diff_rows(connection, before, after, key, *, after_key=None, value=None, limit=5)` and `check_project(path, *, limit=5)`. They return dictionaries. Callers of the first three own their DuckDB connection and transaction. Start a read-only transaction before obtaining counts and examples to guard against concurrent changes to data, macros and other definitions. The CLI and `check_project` handle the transaction for you.
 
 Breaking changes to these contracts require a new major version. The supported SQL shapes and exhibited limitations are documented in the [README](../README.md#scope). A full-output diff runs on already-built tables or views, including outputs from SQL beyond the trace parser's scope.
