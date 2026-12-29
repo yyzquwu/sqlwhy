@@ -2,6 +2,13 @@
 
 The CLI runs locally. Use deterministic input tables or views built from the same data snapshot. A row-count or value difference describes the data; the expected grain and the business decision belong to the author of the check.
 
+## Upgrading from 2.2
+
+- Opt into the [GROUP BY input audit](#optional-group-by-input-audit) with `--before-group-by`, `before_group_by = true` in TOML or `before_group_by=True` in Python. Read `scope` and `input_rows` for these checks. A pass covers input counts only.
+- Use ISO text for DATE and plain TIMESTAMP trace targets. Integer targets now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.2 could return `source_absent`.
+- Text audit examples now show joins that dropped source rows even when the row count stayed the same.
+- Agent check errors without a reason now say to stop and retry only after correction. Join hints specify explicit `ON` column equalities.
+
 ## Upgrading from 2.1
 
 - Invalid DATE and plain TIMESTAMP strings such as `2024-02-30` now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.1 could return `source_absent`.
@@ -88,7 +95,7 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 
 Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. JSON includes `reason` and a fixed hint in `error`. MCP includes the same code and hint in its error text.
 
-A refused batch returns no results. Run `next` (MCP `Next:`, Python `err.next_call`) if present. It keeps the original limit and all other selected checks, including earlier ones. Otherwise stop. Use `retry` for the refused check after correction. Errors without a reason retain their existing retry behavior.
+A refused batch returns no results. Run `next` (MCP `Next:`, Python `err.next_call`) if present. It keeps the original limit and all other selected checks, including earlier ones. Otherwise stop. Use `retry` for the refused check after correction. Check errors without a reason also tell you to stop and keep the retry arguments for use after correction.
 
 The 2.1.0 codes remain stable. LIMIT/OFFSET still report `other` and expression subqueries report `expression`, with more specific hints. Input checks cannot verify totals, ranks or top-N membership.
 
@@ -115,7 +122,7 @@ Audit keys, diff keys and selected diff values support booleans, fixed-width int
 
 For DATE and plain microsecond TIMESTAMP keys, trace requires exact targets for strings and Python `date` and `datetime` objects, including subclasses such as pandas `Timestamp`. DuckDB interprets the input. DATE accepts midnight and rejects a nonzero time, offset or zone. For example, `2024-2-29 00:00` selects the leap day and `2024-2-29 12:00` raises `ValueError`. TIMESTAMP requires all fractional digits after the sixth to be zero. Use ASCII digits and a single decimal point per fraction. DuckDB’s time zone rules still apply to TIMESTAMP inputs. For years outside 1–9999, trace rejects timezone-aware objects, so pass ISO text with an offset for TIMESTAMP keys.
 
-Exactness checks raise `ValueError` before trace stages run. For DATE and plain TIMESTAMP strings, DuckDB also checks conversion before the scan. An invalid target such as `2024-02-30` raises a conversion error naming the target type. Both messages omit the target value.
+Exactness checks raise `ValueError` before trace stages run. For DATE and plain TIMESTAMP keys, trace checks strings and built-in Python integers for conversion before the scan. An invalid target such as `2024-02-30` raises a conversion error naming the target type. Both messages omit the target value.
 
 Other input objects, including NumPy `datetime64` and `duckdb.Value` wrappers, use DuckDB conversion directly. Trace also uses DuckDB conversion for all targets on other temporal key types, including TIMESTAMP_S, TIMESTAMP_MS, TIMESTAMP_NS, TIME, TIME_NS, both zoned types and INTERVAL. These conversions can round or truncate a target onto another key.
 
