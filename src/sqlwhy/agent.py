@@ -32,6 +32,11 @@ _DETAIL_HINTS = {
     "eligible_group": "Ask the owner to set before_group_by = true to check rows before GROUP BY, not totals.",
     "limit": "Cannot trace LIMIT/OFFSET. " + _DIFF_HINT,
     "subquery": "Cannot trace this subquery. " + _DIFF_HINT,
+    "using_syntax": "Ask the owner for parenthesized column names, for example USING (k).",
+    "using": "Ask the owner to check that each USING name exists unambiguously on both sides with comparable types.",
+    "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
+    "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
+    "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
     "plus": _PlusMacroError.message + " " + _DIFF_HINT,
 }
 _SHAPE_HINTS = {
@@ -42,7 +47,7 @@ _SHAPE_HINTS = {
     "set_operation": _DIFF_HINT,
     "multiple_joins": "Ask the owner to check one join per step.",
     "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
-    "join_condition": "Joins require explicit ON column equalities. USING is unsupported. " + _DIFF_HINT,
+    "join_condition": "Joins require ON column equalities or USING with shared names. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression. " + _DIFF_HINT,
     "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",
@@ -54,6 +59,7 @@ _INPUT_HINTS = {
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
     "multiple_joins": "Ask the owner to check one join per step without before_group_by.",
+    "mixed": "Ask the owner for one join per CTE without before_group_by.",
 }
 
 

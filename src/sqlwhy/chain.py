@@ -33,7 +33,8 @@ def _label(name):
 def _step(sql, start, end, prefix_end, name, connection, check_plus):
     try:
         prefix = sql[:prefix_end] + "\n" if prefix_end else ""
-        query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus)
+        query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus,
+                            defer_using=True)
     except ValueError as err:
         raise _with_context(err, f"{_label(name)}: {err}") from err
     return ChainStep(name, query, sql, prefix_end, start)
@@ -83,8 +84,10 @@ def _plan(sql, spans, names, connection):
         elif q.base_qualified or base != previous.translate(_FOLD):
             raise UnsupportedSQLShape(f"{label}: FROM must reference preceding CTE {previous!r}, got {q.base_sql}",
                                       reason="cte")
-        if q.right_name and not q.right_qualified and q.right_name.translate(_FOLD) in names:
-            raise UnsupportedSQLShape(f"{label}: JOIN must use a physical lookup table, got CTE {q.right_name!r}",
+        for join in q.joins:
+            if join.right_qualified or join.right_name.translate(_FOLD) not in names:
+                continue
+            raise UnsupportedSQLShape(f"{label}: JOIN must use a physical lookup table, got CTE {join.right_name!r}",
                                       reason="cte")
         previous = step.name
         steps.append(step)

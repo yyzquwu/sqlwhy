@@ -45,6 +45,18 @@ def _with_context(err, message):
 
 
 @dataclass(frozen=True, slots=True)
+class Join:
+    sql: str
+    kind: Literal["inner", "left"]
+    right_sql: str
+    right_alias: str
+    right_name: str
+    right_qualified: bool
+    condition: str
+    using: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class Query:
     sql: str
     statement_sql: str
@@ -52,18 +64,42 @@ class Query:
     base_sql: str
     base_alias: str
     base_name: str
-    join_sql: str | None
-    right_sql: str | None
-    right_alias: str | None
-    right_name: str | None
-    join_kind: Literal["inner", "left"] | None
-    on_sql: str | None
+    joins: tuple[Join, ...]
     where_sql: str | None
     where_columns: tuple[str, ...]
     where_expr: exp.Expr | None
     base_qualified: bool = False
-    right_qualified: bool = False
     order_start: int | None = None
+
+    @property
+    def join_sql(self):
+        return " ".join(join.sql for join in self.joins) or None
+
+    @property
+    def join_kind(self):
+        return self.joins[0].kind if self.joins else None
+
+    @property
+    def right_sql(self):
+        return self.joins[0].right_sql if self.joins else None
+
+    @property
+    def right_name(self):
+        return self.joins[0].right_name if self.joins else None
+
+    @property
+    def right_alias(self):
+        return self.joins[0].right_alias if self.joins else None
+
+    @property
+    def right_qualified(self):
+        return bool(self.joins and self.joins[0].right_qualified)
+
+    @property
+    def on_sql(self):
+        if self.joins and not self.joins[0].using:
+            return self.joins[0].condition.removeprefix("ON ")
+        return None
 
     @property
     def trace_sql(self):
@@ -207,9 +243,73 @@ def _group_boundary(stmt, tokens, sql):
     return boundaries[0]
 
 
+def _after_table(table, tokens):
+    last_end = max(part.meta["end"] for part in table.find_all(exp.Identifier))
+    return next((i for i, token in enumerate(tokens) if token.start > last_end), len(tokens))
+
+
+def _using_syntax():
+    return UnsupportedSQLShape("Expected a parenthesized list of plain column names, for example USING (k).",
+                               reason="join_condition", _hint="using_syntax")
+
+
+def _using_join(join, right, kind, tokens, start, sql):
+    # SQLGlot can discard qualifiers in USING. Match every original token
+    # before using the identifiers to account for columns hidden by star.
+    first = _after_table(right, tokens)
+    columns = join.args["using"]
+    if (first + 1 >= len(tokens) or tokens[first].token_type != TT.USING
+            or tokens[first + 1].token_type != TT.L_PAREN):
+        raise _using_syntax()
+    end = first + 2
+    for index, column in enumerate(columns):
+        if (end >= len(tokens) or not isinstance(column, exp.Identifier)
+                or column.meta.get("start") != tokens[end].start):
+            raise _using_syntax()
+        end += 1
+        if end < len(tokens) and tokens[end].token_type == TT.COMMA:
+            end += 1  # DuckDB also accepts a comma after the last name.
+        elif index + 1 < len(columns):
+            raise _using_syntax()
+    if end >= len(tokens) or tokens[end].token_type != TT.R_PAREN:
+        raise _using_syntax()
+    clause = sql[tokens[start].start:tokens[end].end + 1]
+    condition = sql[tokens[first].start:tokens[end].end + 1]
+    using = frozenset(col.name.translate(_FOLD) for col in columns)
+    return Join(clause, kind, _render(right), right.alias_or_name, right.name,
+                len(right.parts) > 1, condition, using), end + 1
+
+
+def _join_kind(join, has_using):
+    if join.method:
+        raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type",
+                                  _hint="natural" if join.method == "NATURAL" else None)
+    if _extra(join, {"this", "side", "kind", "on", "using"}):
+        raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason="join_type")
+    if (join.side, join.kind) in {("", ""), ("", "INNER")}:
+        return "inner"
+    if (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
+        return "left"
+    if not has_using:
+        raise UnsupportedSQLShape("Only INNER JOIN and LEFT JOIN are supported", reason="join_type")
+    name = " ".join(part for part in (join.side, join.kind, "JOIN") if part)
+    raise UnsupportedSQLShape(f"{name} is unsupported. Only INNER JOIN and LEFT JOIN are supported",
+                              reason="join_type", _hint="right" if join.side == "RIGHT" else None)
+
+
+def _bind_using(connection, plan, prefix):
+    if connection is None or not plan.joins or not plan.joins[0].using:
+        return
+    try:
+        connection.execute(f"DESCRIBE {prefix}SELECT * FROM {plan.base_sql} {plan.join_sql}")
+    except duckdb.BinderException as err:
+        raise UnsupportedSQLShape(f"{err} Check the USING names and comparison types on both sides.",
+                                  reason="join_condition", _hint="using") from err
+
+
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
-                before_group_by=False) -> Query:
-    """Extract one SELECT while preserving the original ON and WHERE semantics."""
+                before_group_by=False, defer_using=False) -> Query:
+    """Extract one SELECT while preserving the original join and filter semantics."""
     try:
         tokens = _DUCKDB.tokenize(sql)
         if tokens and tokens[-1].token_type == TT.SEMICOLON:
@@ -252,28 +352,29 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     token_types = {t.start: t.token_type for t in tokens}
     base = _table(src.this, "FROM", token_types)
     joins = stmt.args.get("joins", [])
-    if len(joins) > 1:
+    if any(join.args.get("using") == [] for join in joins):
+        raise _using_syntax()
+    has_using = any(join.args.get("using") for join in joins)
+    kinds = [_join_kind(join, has_using) for join in joins]
+    if len(joins) > 1 and not has_using:
         raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
-    join = joins[0] if joins else None
-    right, kind = None, None
+    if len(joins) > 1 and not all(join.args.get("using") for join in joins):
+        raise UnsupportedSQLShape("Mixed joins can leave ambiguous USING columns. Use one join per CTE.",
+                                  reason="multiple_joins", _hint="mixed")
+    start = _after_table(base, tokens)
+    parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
-    if join:
-        if join.args.get("using"):
-            raise UnsupportedSQLShape("JOIN USING is unsupported", reason="join_condition")
-        if join.method:
-            raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type")
-        if _extra(join, {"this", "side", "kind", "on"}):
-            raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason="join_type")
-        if (join.side, join.kind) in {("", ""), ("", "INNER")}:
-            kind = "inner"
-        elif (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
-            kind = "left"
-        else:
-            raise UnsupportedSQLShape("Only INNER JOIN and LEFT JOIN are supported", reason="join_type")
+    for join, kind in zip(joins, kinds, strict=True):
         right = _table(join.this, "JOIN", token_types)
-        names.add(right.alias_or_name.translate(_FOLD))
-        if len(names) != 2:
+        alias = right.alias_or_name.translate(_FOLD)
+        if alias in names:
             raise ValueError("JOIN sources must have different aliases")
+        names.add(alias)
+        if join.args.get("using"):
+            step, start = _using_join(join, right, kind, tokens, start, sql)
+            parsed.append(step)
+            continue
+        start = _after_table(right, tokens)
         if join.args.get("on") is None:
             raise UnsupportedSQLShape(_ON_ERROR, reason="join_type")
         _check_on(join.args["on"])
@@ -325,9 +426,6 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
             raise UnsupportedSQLShape(f"sqlwhy cannot trace the dotted reference {_render(col)} in this query.")
 
     # SQLGlot can normalize DuckDB syntax with different semantics, such as IN lists.
-    last_table = right or base
-    last_end = max(part.meta["end"] for part in last_table.find_all(exp.Identifier))
-    start = next((i for i, t in enumerate(tokens) if t.start > last_end), len(tokens))
     end = group_start if before_group_by else next(
         (i for i in range(start, len(tokens)) if tokens[i].token_type == TT.ORDER_BY), len(tokens))
     # SQLGlot drops unary plus. DuckDB treats +1 as a constant, not a position.
@@ -335,19 +433,26 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise UnsupportedSQLShape("ORDER BY does not support unary plus", reason="expression")
     stop = next((i for i in range(start, end)
                  if tokens[i].token_type == TT.WHERE and tokens[i - 1].token_type != TT.DOT), end)
-    on_sql = sql[tokens[start + 1].start:tokens[stop - 1].end + 1] if join else None
+    if parsed:
+        if start != stop:
+            raise _using_syntax()
+    elif joins:
+        on_sql = sql[tokens[start + 1].start:tokens[stop - 1].end + 1]
+        right_sql = _render(right)
+        parsed.append(Join(f"{kind.upper()} JOIN {right_sql} ON {on_sql}", kind, right_sql,
+                           right.alias_or_name, right.name, len(right.parts) > 1, f"ON {on_sql}", frozenset()))
     where_sql = sql[tokens[stop + 1].start:tokens[end - 1].end + 1] if where else None
-    right_sql = _render(right) if right else None
-    return Query(
+    plan = Query(
         sql=sql, statement_sql=sql[:tokens[-1].end + 1], projections=tuple(stmt.expressions),
         order_start=tokens[end].start if order else None,
         base_sql=_render(base), base_alias=base.alias_or_name, base_name=base.name,
-        join_sql=f"{kind.upper()} JOIN {right_sql} ON {on_sql}" if kind else None,
-        right_sql=right_sql, right_alias=right.alias_or_name if right else None,
-        right_name=right.name if right else None, join_kind=kind, on_sql=on_sql,
+        joins=tuple(parsed),
         where_sql=where_sql, where_columns=where_columns, where_expr=where.this if where else None,
-        base_qualified=len(base.parts) > 1, right_qualified=right is not None and len(right.parts) > 1,
+        base_qualified=len(base.parts) > 1,
     )
+    if not defer_using:
+        _bind_using(connection, plan, prefix)
+    return plan
 
 
 def projected_key(plan: Query, key_name: str, source_names, right_names, output_names) -> int:
@@ -363,12 +468,22 @@ def _projected_keys(plan: Query, key_names, source_names, right_names, output_na
         expr = _unparen(proj.this if isinstance(proj, exp.Alias) else proj)
         if isinstance(expr, exp.Star):
             origins.extend(name.translate(_FOLD) in keys for name in source_names)
-            origins.extend(False for _ in right_names)
+            # A virtual rowid participates in USING but has no star slot.
+            # DuckDB emits the first visible member of each merged group.
+            visible = {name.translate(_FOLD) for name in source_names}
+            for join, columns in zip(plan.joins, right_names, strict=True):
+                for name in columns:
+                    folded = name.translate(_FOLD)
+                    if folded not in join.using or folded not in visible:
+                        origins.append(False)
+                    visible.add(folded)
         elif isinstance(expr, exp.Column) and isinstance(expr.this, exp.Star):
             if expr.table.translate(_FOLD) == base:
                 origins.extend(name.translate(_FOLD) in keys for name in source_names)
             else:
-                origins.extend(False for _ in right_names)
+                for join, columns in zip(plan.joins, right_names, strict=True):
+                    if join.right_alias.translate(_FOLD) == expr.table.translate(_FOLD):
+                        origins.extend(False for _ in columns)
         else:
             origins.append(isinstance(expr, exp.Column) and expr.name.translate(_FOLD) in keys
                            and (not expr.table or expr.table.translate(_FOLD) == base))

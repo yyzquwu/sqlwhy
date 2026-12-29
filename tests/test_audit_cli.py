@@ -155,3 +155,12 @@ def test_sample_order_breaks_collation_ties_before_limiting(tmp_path):
     assert result.returncode == 1 and not result.stderr
     samples = json.loads(result.stdout)["examples"][0]["stages"][-1]["samples"]
     assert [s["inputs"]['"label"'] for s in samples] == ["AA", "Aa", "aA"]
+
+
+def test_using_syntax_hint(audit_files):
+    sql, tables = audit_files
+    sql.write_text("SELECT * FROM orders JOIN payments USING id")
+    result = cli("audit", sql, *tables, "--key", "id", "--expect-rows", 1)
+    assert result.returncode == 2
+    assert "USING (k)" in result.stderr
+    assert "both sides" not in result.stderr

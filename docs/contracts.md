@@ -2,13 +2,27 @@
 
 The CLI runs locally. Use deterministic input tables or views built from the same data snapshot. A row-count or value difference describes the data; the expected grain and the business decision belong to the author of the check.
 
+## Upgrading from 2.3.0 (unreleased)
+
+- Composite keys work in audits, traces and diffs. Version 2.3.0 and earlier silently keep only the last repeated key or trace flag.
+- [Input audits](#optional-group-by-input-audit) accept `COUNT(DISTINCT column)` and count every input row, including duplicates. If another restriction applies, the refusal describes it where the parser recognizes it.
+- Hints for grouped reports explain how to compare each measure in saved outputs. Passing key-only diffs warn that values were not compared in text, Markdown and agent results.
+- INNER and LEFT joins accept `USING` in ordinary audits, traces and GROUP BY input audits.
+
+## Join rules
+
+Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. To mix ON and USING, split the joins into linear CTEs and give duplicate names unique aliases. For NATURAL joins, list the shared columns explicitly in USING.
+
+DuckDB compares all listed columns for equality. NULL never matches NULL. The merged column keeps the left value, type and spelling, including on unmatched LEFT rows. `*` shows each merged column at its first visible position. When a virtual left `rowid` joins a stored right `rowid`, the right column supplies that position. Qualified stars include all columns on that side. Use the left key or merged name for an audit. A qualified right column can appear in the report but cannot identify the source row. The same join rules apply to GROUP BY input audits within their existing SELECT and grouping limits.
+
+In mixed-type join chains DuckDB can evaluate a cast before an earlier join drops a row during tracing. If a trace reports a conversion error, try `sqlwhy audit --limit 0` for totals.
+
 ## Upgrading from 2.2
 
-- Unreleased. If an input audit still refuses a report with `COUNT(DISTINCT column)`, the reason now describes the remaining obstacle where the parser recognizes one.
 - Opt into the [GROUP BY input audit](#optional-group-by-input-audit) with `--before-group-by`, `before_group_by = true` in TOML or `before_group_by=True` in Python. Read `scope` and `input_rows` for these checks. A pass covers input counts only.
 - Use ISO text for DATE and plain TIMESTAMP trace targets. Integer targets now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.2 could return `source_absent`.
 - Text audit examples now show joins that dropped source rows even when the row count stayed the same.
-- Agent check errors without a reason now say to stop and retry only after correction. Join hints specify explicit `ON` column equalities.
+- Agent check errors without a reason now say to stop and retry only after correction.
 
 ## Upgrading from 2.1
 
@@ -59,7 +73,7 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 | `audit` | `sql`, `key`, `expect_rows` | `before_group_by` (boolean, default false) |
 | `diff` | `before`, `after`, `key` | `after_key`, `value` |
 
-Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key (unreleased). Version 2.3.0 and earlier silently keep only the last repeated flag. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
+Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
 
 Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. Include the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total or other column that matters, one check each. Omit it if the outputs hold nothing besides the key. A key-only diff counts rows per key and misses changed totals. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
@@ -80,7 +94,7 @@ The agent runs only the scope configured by the owner.
 
 Use a single SELECT with a final GROUP BY on column names and the usual
 source, join and filter restrictions. Project columns, simple SUM, AVG, MIN,
-MAX or COUNT of a column, COUNT(*) or `COUNT(DISTINCT column)` (unreleased). The source key may be absent from
+MAX or COUNT of a column, COUNT(*) or `COUNT(DISTINCT column)`. The source key may be absent from
 the projection. CTEs, HAVING, GROUP BY ALL, grouping extensions, SELECT DISTINCT,
 FILTER, windows, ordering and limits are refused in this mode.
 
@@ -92,7 +106,7 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 - An ordinary audit includes `source_rows`, `source_keys`, `report_rows`, `expected_rows`, `key`, `violation_count`, and `examples`. NULL source keys form one group.
 - An explicit input audit uses `input_rows` in place of `report_rows`. Example `output_rows` and `expected_rows` refer to the input of GROUP BY. The scope label appears on the standalone result or on the suite and agent check beside `passed`, and in agent discovery.
 - A diff includes `before_rows`, `after_rows`, `added_keys`, `removed_keys`, `increased_keys`, `decreased_keys`, `changed_keys` and `examples`. The four categories are disjoint. With `value`, `modified_keys` is a fifth category for equal key counts but different value multiplicities. Examples include key and row counts. Value examples show one decreased and one increased value where present, each with both frequencies. A null witness means no such value; a witness whose `value` is null describes SQL NULL. Text comparisons use exact UTF-8 bytes. Compatible numeric comparisons use DuckDB equality for the same type on both sides.
-- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. Read agent `scope` alongside `type`. For `audit`, it identifies GROUP BY input counts. For `diff`, the scope warning (unreleased) appears only on passing key-only checks and says “Only rows per key were counted. Values were not compared.” Each combination of key columns counts as one key. The warning also appears in text and Markdown, while suite JSON keeps its existing fields. Source values can appear in text and JSON examples.
+- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. Read agent `scope` alongside `type`. For `audit`, it identifies GROUP BY input counts. For `diff`, the scope warning appears only on passing key-only checks and says “Only rows per key were counted. Values were not compared.” Each combination of key columns counts as one key. The warning also appears in text and Markdown, while suite JSON keeps its existing fields. Source values can appear in text and JSON examples.
 
 ## Agent errors
 

@@ -78,7 +78,7 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.3.0' sqlwhy-agent --project /absolute/p
 
 - Each run loads all configured data sources, even when you select only some checks.
 - Use up to 32 checks with names up to 128 characters. Set `limit` to 0–5 examples per check (default 3). Each example shows up to eight stage changes. Totals cover all keys.
-- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. For recognized unsupported SQL shapes and invalid audit keys, read the [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#agent-errors) and the hint in `error`. MCP includes both in its error text.
+- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. For recognized unsupported SQL shapes and invalid audit keys, read the [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#agent-errors) and the hint in `error`. MCP includes both in its error text. **After 2.3.0**, hints for grouped totals explain how to compare each measure in saved outputs.
 - A refused batch returns no results. If present, the value of `next` (MCP `Next:`) is the whole argument object for `run_checks`. Otherwise stop. Use `retry` after correcting the refused check.
 - Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. Use `err.next_call` if present. After fixing the refused check, retry with `run_checks(project, **err.retry)`.
 
@@ -153,7 +153,7 @@ sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key o
 sqlwhy diff previous_discounts current_discounts --db warehouse.duckdb --key code --value discount_amount
 ```
 
-**Unreleased.** When a key-only diff passes, the text output and the agent’s `scope` field say that values were not compared.
+**Not in 2.3.0 yet.** When a key-only diff passes, the text output and the agent’s `scope` field say that values were not compared.
 
 Row order is ignored. Use `--after-key` if the candidate renamed the key. Corresponding columns must have matching supported DuckDB types. Text comparisons use exact UTF-8 bytes.
 
@@ -203,9 +203,9 @@ The caller owns the connection and transaction. The CLI opens `--db` read-only o
 
 ## Scope
 
-Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add one INNER or LEFT equijoin and a row-level WHERE. Joins require explicit `ON` column equalities. `JOIN USING` is unsupported. Stages follow logical SQL order. Compound filters are explained as a whole.
+Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add INNER or LEFT equijoins and a row-level WHERE. Use one join with `ON` column equalities or one or more joins with `USING (id, region)` (**USING requires a version newer than 2.3.0**). Stages follow logical SQL order. Compound filters are explained as a whole.
 
-- Audit keys, composite trace keys (not in 2.3.0 yet), diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#python).
+- Audit keys, composite trace keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#python).
 - Ordinary audits (including suite checks) and traces accept `ORDER BY` in the final SELECT or a CTE. Sort by columns, output aliases, one-based positions or `ALL`, with optional `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Explicit sort expressions such as `CAST(...)` and `COLLATE` remain unsupported.
 - Only the optional input audit accepts plain `GROUP BY`. Branches, window functions, QUALIFY, SELECT DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
 - The trace measures row survival before projection. Unordered traces skip conversion errors in the SELECT list. With ordering, a standalone trace first evaluates the full report because a sort key can depend on a computed output. DuckDB may push a later filter ahead of an earlier cast, so a CTE can fail in isolation even when the full query succeeds. Try `audit --limit 0` for native totals alone.

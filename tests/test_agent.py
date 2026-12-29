@@ -416,6 +416,8 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
     sql.write_text("SELECT count(DISTINCT id) FROM orders o GROUP BY id")
     assert run_checks(cfg, ["after"])["failed_checks"] == 0
     sql.write_text("SELECT count(DISTINCT id) FROM orders o JOIN payments USING (id) GROUP BY id")
+    assert run_checks(cfg, ["after"])["checks"][0]["result"]["input_rows"] == 0
+    sql.write_text("SELECT count(DISTINCT id) FROM orders o JOIN payments USING (order_id) GROUP BY id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
     assert failure.value.reason == "join_condition"
@@ -434,11 +436,11 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
 
 def test_using_join_hint(tmp_path):
     folder = copytree(DEMO.parent, tmp_path / "audit")
-    (folder / "cte_report.sql").write_text("SELECT o.id FROM orders o JOIN payments p USING (id)")
+    (folder / "cte_report.sql").write_text("SELECT o.id FROM orders o JOIN payments p USING (order_id)")
     with pytest.raises(CheckError) as failure:
         run_checks(folder / "agent.toml", ["after"])
     assert failure.value.reason == "join_condition"
-    assert "explicit ON column equalities. USING is unsupported." in failure.value.hint
+    assert "each USING name exists unambiguously on both sides" in failure.value.hint
 
 
 def test_unknown_shape_reason(monkeypatch):
@@ -556,3 +558,29 @@ def test_ineligible_group_hint(tmp_path, sql):
     assert failure.value.reason == "group_by"
     assert "before_group_by" not in failure.value.hint
     assert "separate query before GROUP BY" in failure.value.hint
+
+
+@pytest.mark.parametrize("condition", ["USING k", "USING (o.id)", "USING ()"])
+def test_using_syntax_hint(tmp_path, condition):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text(f"SELECT o.id FROM orders o JOIN payments p {condition}")
+    with pytest.raises(CheckError) as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert failure.value.reason == "join_condition"
+    assert "USING (k)" in failure.value.hint
+    assert "comparable types" not in failure.value.hint
+
+
+def test_using_forward_cte_preserves_other_checks(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    (folder / "cte_broken.sql").write_text("""
+        WITH first AS (SELECT orders.id FROM orders JOIN later USING (id)),
+             later AS (SELECT id FROM first)
+        SELECT * FROM later
+    """)
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg)
+    assert failure.value.reason == "cte"
+    assert failure.value.next_call == {"names": ["after"], "limit": 3}
+    assert run_checks(cfg, **failure.value.next_call)["failed_checks"] == 0

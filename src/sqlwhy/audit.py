@@ -136,7 +136,7 @@ def audit_rows(connection, sql: str, key: Key, expected_rows: int, limit: int = 
             statement = _audit_sql(plan, key_col, range(len(types)), len(types), types, inputs)
         else:
             report = connection.execute(f"DESCRIBE {plan.statement_sql}").fetchall()
-            right = _columns(connection, plan.right_sql)
+            right = tuple(_columns(connection, join.right_sql) for join in plan.joins)
             outputs = [col[0] for col in report]
             indices = [projected_key(plan, name, source_names, right, outputs) for name in names]
             if any(report[i][1] != str(kind) for i, kind in zip(indices, types, strict=True)):
