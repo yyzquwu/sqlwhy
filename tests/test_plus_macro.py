@@ -63,3 +63,26 @@ expect_rows = 1
     with pytest.raises(error, match=r'macro "\+"') as failure:
         run(project, limit=0)
     assert failure.value.reason == "expression"
+
+
+@pytest.mark.parametrize("run", [trace_row, audit_rows])
+def test_plus_lookup_once_per_report(monkeypatch, run):
+    sql = "WITH a AS (SELECT +id AS k FROM orders ORDER BY k) SELECT +k AS k FROM a"
+    execute = duckdb.DuckDBPyConnection.execute
+    lookups = []
+
+    def record(con, statement, *args):
+        if "duckdb_functions()" in statement:
+            lookups.append(statement)
+        return execute(con, statement, *args)
+
+    with duckdb.connect() as con:
+        con.execute(SETUP)
+        monkeypatch.setattr(duckdb.DuckDBPyConnection, "execute", record)
+        run(con, sql, "id", 1)
+        assert len(lookups) == 1
+        con.execute("ATTACH ':memory:' AS other")
+        con.execute('CREATE MACRO other.main."+"(x, y) AS x')
+        with pytest.raises(UnsupportedSQLShape, match=r'macro "\+"'):
+            run(con, sql, "id", 1)
+        assert len(lookups) == 2

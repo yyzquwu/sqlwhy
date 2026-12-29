@@ -141,7 +141,14 @@ def test_invalid_target_advice(con, kind, value):
     target = "PRIVATE_BAD"
     with pytest.raises(duckdb.ConversionException) as failure:
         trace_row(con, "SELECT id FROM keyed", "id", target)
-    check_error(failure.value, "source")
+    if kind == "DATE":
+        assert str(failure.value) == (
+            "Trace target cannot be converted to DATE. Check that the target fits the key type."
+        )
+        assert failure.value.__cause__ is failure.value.__context__ is None
+        assert target not in "".join(traceback.format_exception(failure.value))
+    else:
+        check_error(failure.value, "source")
 
 
 @pytest.mark.parametrize("sql, stage", [
@@ -161,3 +168,37 @@ def test_stage_failure_after_successful_report(con, sql, stage):
     with pytest.raises(duckdb.ConversionException) as failure:
         audit_rows(con, sql, "id", 0)
     check_error(failure.value, stage)
+
+
+@pytest.mark.parametrize("target", ["2024-02-30", "not-a-date", ""])
+@pytest.mark.parametrize("tail", ["WHERE i=1", "JOIN t ON i=id", "JOIN t ON i=id WHERE i=1"])
+@pytest.mark.parametrize("columns", ["d DATE, i INT", "i INT, d DATE"])
+def test_invalid_date_target_is_not_a_clause_error(con, target, tail, columns):
+    con.execute(f"CREATE TABLE events({columns})")
+    con.execute("INSERT INTO events(d,i) VALUES ('2024-02-29',1)")
+    sql = f"SELECT d FROM events {tail}"
+    assert trace_row(con, sql, "d", "2024-02-29 00:00")["status"] == "present"
+    with pytest.raises(ValueError, match="exactly as DATE"):
+        trace_row(con, sql, "d", "2024-02-29 12:00")
+    with pytest.raises(duckdb.ConversionException, match="Trace target.*DATE") as failure:
+        trace_row(con, sql, "d", target)
+    assert failure.value.__context__ is None
+    assert not any(word in str(failure.value) for word in ("JOIN", "WHERE", "2024-02-30", "not-a-date"))
+
+
+@pytest.mark.parametrize("kind", ["DATE", "TIMESTAMP"])
+def test_invalid_temporal_target_on_empty_table(con, kind):
+    con.execute(f"CREATE TABLE events(d {kind})")
+    with pytest.raises(duckdb.ConversionException, match=f"Trace target cannot be converted to {kind}"):
+        trace_row(con, "SELECT d FROM events WHERE false", "d", "2024-02-30")
+
+
+@pytest.mark.parametrize("tail", ["WHERE d = 'PRIVATE_BAD'", "JOIN t ON d = s"])
+def test_bad_date_in_report_is_not_a_target_error(con, tail):
+    con.execute("CREATE TABLE events AS SELECT DATE '2024-02-29' d")
+    sql = f"SELECT d FROM events {tail}"
+    with pytest.raises(duckdb.ConversionException):
+        con.execute(sql).fetchall()
+    with pytest.raises(duckdb.ConversionException) as failure:
+        trace_row(con, sql, "d", "2024-02-29")
+    check_error(failure.value, tail.split()[0])

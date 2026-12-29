@@ -1,11 +1,12 @@
 """Plan a linear chain of ordinary DuckDB SELECTs without rewriting them."""
 
 from dataclasses import dataclass
+from functools import cache
 
 from sqlglot.errors import TokenError
 from sqlglot.tokens import TokenType as TT
 
-from .query import Query, UnsupportedSQLShape, _DUCKDB, _FOLD, _with_context, parse_query
+from .query import Query, UnsupportedSQLShape, _DUCKDB, _FOLD, _check_plus_macro, _with_context, parse_query
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,10 +30,10 @@ def _label(name):
     return "Final SELECT" if name is None else f"CTE {name!r}"
 
 
-def _step(sql, start, end, prefix_end, name, connection):
+def _step(sql, start, end, prefix_end, name, connection, check_plus):
     try:
         prefix = sql[:prefix_end] + "\n" if prefix_end else ""
-        query = parse_query(sql[start:end], connection=connection, prefix=prefix)
+        query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus)
     except ValueError as err:
         raise _with_context(err, f"{_label(name)}: {err}") from err
     return ChainStep(name, query, sql, prefix_end, start)
@@ -68,8 +69,10 @@ def _body_end(tokens, start, name):
 def _plan(sql, spans, names, connection):
     steps = []
     previous = None
+    # Share a successful catalog check only within this report.
+    check_plus = cache(_check_plus_macro)
     for span in spans:
-        step = _step(sql, *span, connection)
+        step = _step(sql, *span, connection, check_plus)
         q = step.query
         label = _label(step.name)
         base = q.base_name.translate(_FOLD)

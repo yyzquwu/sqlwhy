@@ -297,7 +297,15 @@ def _temporal_parameter(key_type, value):
 def _key_parameter(connection, key_type, value):
     """Reject loss of precision before casting a trace target to the key type."""
     if key_type.id in ("date", "timestamp"):
-        return _temporal_parameter(key_type, value)
+        parameter = _temporal_parameter(key_type, value)
+        # Validate independently of the scan, even when a filter skips every row.
+        if isinstance(parameter, str):
+            invalid = connection.execute(f"SELECT TRY_CAST(? AS {key_type}) IS NULL", [parameter]).fetchone()[0]
+            if invalid:
+                raise duckdb.ConversionException(
+                    f"Trace target cannot be converted to {key_type}. Check that the target fits the key type."
+                )
+        return parameter
     if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
         return value
     target = value.object if isinstance(value, duckdb.Value) else value
@@ -420,7 +428,8 @@ def _bind_chain(connection, steps, key):
         statement = steps[-1].statement_sql
         # A sort in any earlier CTE can force unrelated rows to be evaluated
         # when a later stage runs in isolation. Audit examples use this plan too.
-        steps = parse_chain(trace_sql(steps), connection=connection)
+        # Only sorts were removed. All operators were checked on the original SQL.
+        steps = parse_chain(trace_sql(steps))
     bound = []
     for step in steps:
         plan, prefix = step.query, step.prefix_sql
