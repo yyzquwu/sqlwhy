@@ -2,6 +2,12 @@
 
 The CLI runs locally. Use deterministic input tables or views built from the same data snapshot. A row-count or value difference describes the data; the expected grain and the business decision belong to the author of the check.
 
+## Upgrading from 2.1
+
+- Invalid DATE and plain TIMESTAMP strings such as `2024-02-30` now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.1 could return `source_absent`.
+- Agents validate audit keys when a check is selected. Missing, malformed, composite or unknown keys return `invalid_key`.
+- On [refusal](#agent-errors), read the hint in `error`. Use `next` if present to run the other checks, including earlier ones. Use `retry` after correcting the refused check.
+
 ## Upgrading from 2.0
 
 - Rerun checks if database macros shadow built-ins such as `count` or `encode`. Generated SQL now uses DuckDB’s built-ins. Diff examples and value witnesses use ascending order even with `default_order = 'DESC'`.
