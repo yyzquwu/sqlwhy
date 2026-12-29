@@ -53,13 +53,17 @@ def _load_checks(items, root, read_sql):
             kind = row.get("type")
             common = ("name", "type", "key")
             if kind == "audit":
+                # The agent defers key validation to the selected check, like SQL loading.
+                if not read_sql:
+                    row = {"key": None, **row}
                 _fields(row, (*common, "sql", "expect_rows"))
                 n = row["expect_rows"]
                 if type(n) is not int or n < 0:
                     raise ValueError("expect_rows must be a nonnegative integer.")
                 file = root / _text(row["sql"], "sql")
                 sql = load_sql(file) if read_sql else file
-                args = dict(sql=sql, key=_text(row["key"], "key"), expected_rows=n)
+                key = _text(row["key"], "key") if read_sql else row["key"]
+                args = dict(sql=sql, key=key, expected_rows=n)
             elif kind == "diff":
                 _fields(row, (*common, "before", "after"), ("after_key", "value"))
                 args = {k: _text(v, k) for k, v in row.items() if k not in ("name", "type")}

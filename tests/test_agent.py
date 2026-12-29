@@ -343,10 +343,10 @@ def test_bounded_stages_and_project(tmp_path):
     ("join_type", "SELECT * FROM orders o, payments p"),
     ("join_type", "SELECT * FROM orders o CROSS JOIN payments p"),
     ("expression", "SELECT CASE WHEN id > 0 THEN id END FROM orders"),
-    ("expression", "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM payments)"),
+    ("subquery", "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM payments)"),
     ("expression", "SELECT id ^ 2, power(id, 2) FROM orders"),
     ("expression", "SELECT id || id FROM orders"),
-    ("expression", "SELECT id FROM orders WHERE id IN (SELECT id FROM payments)"),
+    ("subquery", "SELECT id FROM orders WHERE id IN (SELECT id FROM payments)"),
     ("expression", "SELECT current_date FROM orders"),
     ("expression", "SELECT power(id, 2) FROM orders"),
     ("expression", "SELECT coalesce /* comment */ (id, 0) FROM orders"),
@@ -376,9 +376,9 @@ def test_bounded_stages_and_project(tmp_path):
     ("key_projection", "WITH a AS (SELECT o.id FROM orders o) SELECT id+1 FROM a"),
     ("cte", "WITH a AS (SELECT o.id FROM orders o) SELECT id FROM orders"),
     ("source", "SELECT * FROM (SELECT id FROM orders) o"),
-    ("other", "SELECT id FROM orders LIMIT 1"),
-    ("other", "SELECT id FROM orders ORDER BY id LIMIT 1"),
-    ("other", "SELECT id FROM orders ORDER BY id OFFSET 1"),
+    ("limit", "SELECT id FROM orders LIMIT 1"),
+    ("limit", "SELECT id FROM orders ORDER BY id LIMIT 1"),
+    ("limit", "SELECT id FROM orders ORDER BY id OFFSET 1"),
     ("other", "SELECT id FROM orders ORDER BY id FETCH FIRST 1 ROW ONLY"),
     ("other", "SELECT id FROM orders QUALIFY row_number() OVER () = 1 ORDER BY id"),
     ("distinct", "SELECT DISTINCT ON (id) id FROM orders ORDER BY id"),
@@ -393,7 +393,7 @@ def test_bounded_stages_and_project(tmp_path):
     ("expression", "SELECT id FROM orders ORDER BY abs(sum(id))"),
     ("aggregate", "SELECT id FROM orders ORDER BY sum(id) + 1"),
     ("window_function", "SELECT id FROM orders ORDER BY (row_number() OVER ())"),
-    ("other", "WITH a AS (SELECT id FROM orders ORDER BY id LIMIT 1) SELECT * FROM a"),
+    ("limit", "WITH a AS (SELECT id FROM orders ORDER BY id LIMIT 1) SELECT * FROM a"),
 ])
 def test_shape_reason(tmp_path, reason, sql):
     folder = copytree(DEMO.parent, tmp_path / "audit")
@@ -401,6 +401,8 @@ def test_shape_reason(tmp_path, reason, sql):
     with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
         run_checks(folder / "agent.toml", ["after"], limit=0)
     assert failure.value.reason == reason
+    assert failure.value.next_call is None
+    assert "Stop" in failure.value.hint
     assert failure.value.retry == {"names": ["after"], "limit": 0}
 
 
@@ -429,3 +431,33 @@ def test_agent_hides_guarded_audit_example_failure(tmp_path):
         run_checks(cfg)
     assert failure.value.__cause__ is failure.value.__context__ is None
     assert "PRIVATE_BAD" not in "".join(traceback.format_exception(failure.value))
+
+
+@pytest.mark.parametrize("key", [None, '""', '"o.id,private_id"', '["o.id","private_id"]', '"private_id"'])
+def test_invalid_audit_key_can_be_isolated(tmp_path, key):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    cfg.write_text(cfg.read_text().replace('key = "o.id"', '' if key is None else f'key = {key}', 1))
+    (folder / "cte_broken.sql").write_text("SELECT o.id FROM orders o")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, limit=0)
+    error = failure.value
+    assert error.reason == "invalid_key"
+    assert "private_id" not in str(error)
+    assert error.next_call == {"names": ["after"], "limit": 0}
+    assert run_checks(cfg, **error.next_call)["failed_checks"] == 0
+
+
+def test_remaining_checks_shrink_in_project_order(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    (folder / "cte_broken.sql").write_text("SELECT id FROM orders OFFSET 1")
+    (folder / "cte_report.sql").write_text("SELECT id, (SELECT 1) FROM orders")
+    with pytest.raises(CheckError) as first:
+        run_checks(cfg, ["after", "before"])
+    assert first.value.reason == "limit"
+    assert first.value.next_call == {"names": ["after"], "limit": 3}
+    with pytest.raises(CheckError) as last:
+        run_checks(cfg, **first.value.next_call)
+    assert last.value.reason == "subquery"
+    assert last.value.next_call is None

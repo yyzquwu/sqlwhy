@@ -56,7 +56,7 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
 
 
 def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 5, *,
-               _sample_inputs=True) -> dict:
+               _agent=False) -> dict:
     """Count all source-key violations and trace at most `limit` examples in key order.
 
     Use a DuckDB transaction if concurrent writes could change data between the
@@ -77,9 +77,12 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
                                steps[-1].statement_sql, chain.relations)
     else:
         plan = parse_query(sql, connection=connection)
-        key_col = _key_column(plan, key)
+        # Check the configured column directly instead of interpreting DuckDB binder errors.
+        source_names = _columns(connection, plan.base_sql) if _agent else None
+        key_col = _key_column(plan, key, source_names)
         key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
-        source_names = _columns(connection, plan.base_sql)
+        if source_names is None:
+            source_names = _columns(connection, plan.base_sql)
         if key_name.translate(_FOLD) not in {name.translate(_FOLD) for name in source_names}:
             raise ValueError("Audit requires a key column exposed by the source table.")
         if key_type.id not in _KEY_TYPES:
@@ -100,8 +103,8 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
 
     examples = []
     if samples:
-        prepared = (_prepare_chain_trace(connection, chain, sample_inputs=_sample_inputs) if steps is not None
-                    else _prepare_trace(connection, plan, key_col, sample_inputs=_sample_inputs))
+        prepared = (_prepare_chain_trace(connection, chain, sample_inputs=not _agent) if steps is not None
+                    else _prepare_trace(connection, plan, key_col, sample_inputs=not _agent))
         for sample in samples:
             value = sample["value"]
             trace = (_trace_chain(connection, chain, key, value, prepared) if steps is not None

@@ -28,19 +28,22 @@ def _unquote(ident: str) -> str:
 def _key_column(plan: Query, key: str, source_names=None) -> str:
     match = _KEY.fullmatch(key.strip())
     if not match:
-        raise ValueError("Use a source column name or a qualified source column as the key.")
+        raise UnsupportedSQLShape("Use a source column name or a qualified source column as the key.",
+                                  reason="invalid_key")
     qualifier, col = match.groups()
     if qualifier:
         name = _unquote(qualifier).translate(_FOLD)
         alias = plan.base_alias.translate(_FOLD)
         related = {ident.translate(_FOLD) for ident in (plan.right_alias, plan.right_name) if ident}
         if name != alias and (name != plan.base_name.translate(_FOLD) or name in related):
-            raise ValueError(f"The key must refer to the source table ({plan.base_alias}).")
+            raise UnsupportedSQLShape(f"The key must refer to the source table ({plan.base_alias}).",
+                                      reason="invalid_key")
     col = _unquote(col)
     if source_names is not None and col.translate(_FOLD) not in {n.translate(_FOLD) for n in source_names}:
         available = ", ".join(_quote(n) for n in source_names[:8])
-        raise ValueError(f"Unknown source key {col!r} on {plan.base_sql}. Use its source name before any rename. "
-                         f"Source columns include {available}.")
+        raise UnsupportedSQLShape(
+            f"Unknown source key {col!r} on {plan.base_sql}. Use its source name before any rename. "
+            f"Source columns include {available}.", reason="invalid_key")
     return f"{_quote(plan.base_alias)}.{_quote(col)}"
 
 

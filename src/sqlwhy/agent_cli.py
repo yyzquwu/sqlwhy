@@ -7,7 +7,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from .agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, CheckError, _SHAPE_HINTS, list_checks, run_checks
+from .agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, CheckError, list_checks, run_checks
 
 _CHECKS = {"type": "array", "maxItems": MAX_CHECKS, "items": {"type": "object", "required": ["name", "type"]}}
 _TOOLS = {
@@ -17,7 +17,8 @@ _TOOLS = {
     ),
     "run_checks": (
         "Run configured checks together. Omit names for all. Inspect failed_checks, then join and filter "
-        "counts in examples. No row identifiers or values are returned. Set limit to 0 for totals only.",
+        "counts in examples. No row identifiers or values are returned. Set limit to 0 for totals only. "
+        "On refusal run next if provided. Retry the refused check only after correction.",
         {"names": {"type": "array", "minItems": 1, "maxItems": MAX_CHECKS, "uniqueItems": True,
                    "items": {"type": "string", "minLength": 1, "maxLength": MAX_NAME}},
          "limit": {"type": "integer", "minimum": 0, "maximum": MAX_LIMIT, "default": 3}},
@@ -74,7 +75,10 @@ async def _serve(project):
             except CheckError as err:
                 if err.reason is None:
                     raise
-                raise ValueError(f"Reason: {err.reason}. {_SHAPE_HINTS[err.reason]} {err}") from None
+                message = f"Reason: {err.reason}. Check {json.dumps(err.retry['names'][0])}. {err.hint}"
+                if err.next_call:
+                    message += f" Next: {json.dumps(err.next_call, separators=(',', ':'))}"
+                raise ValueError(message) from None
         return [TextContent(type="text", text=json.dumps(result, separators=(",", ":")))], result
 
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
@@ -113,8 +117,10 @@ def main():
         if isinstance(err, CheckError):
             error["retry"] = err.retry
             if err.reason is not None:
-                error["reason"] = err.reason
-        print(json.dumps(error), file=sys.stderr)
+                error.update(reason=err.reason, error=err.hint)
+                if err.next_call:
+                    error["next"] = err.next_call
+        print(json.dumps(error, separators=(",", ":")), file=sys.stderr)
         return 2
 
 

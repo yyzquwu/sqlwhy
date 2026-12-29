@@ -18,31 +18,40 @@ _AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "violati
 _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
          "decreased_keys", "modified_keys", "changed_keys")
 
-_DIFF_HINT = " The user can configure a diff of saved outputs."
+_DIFF_HINT = " Ask the owner for a saved-output diff."
 _SHAPE_HINTS = {
-    "distinct": "The audit cannot trace DISTINCT." + _DIFF_HINT,
-    "group_by": "The audit cannot trace GROUP BY." + _DIFF_HINT,
-    "set_operation": "The audit cannot trace set operations." + _DIFF_HINT,
-    "multiple_joins": "The audit cannot trace multiple joins in one step." + _DIFF_HINT,
-    "join_type": "The audit cannot trace this join type." + _DIFF_HINT,
-    "join_condition": "The audit cannot trace this join condition." + _DIFF_HINT,
-    "window_function": "The audit cannot trace window functions or named windows." + _DIFF_HINT,
-    "aggregate": "The audit cannot trace aggregates." + _DIFF_HINT,
-    "expression": "The audit cannot trace this expression." + _DIFF_HINT,
-    "key_projection": "The audit cannot trace the source key through this projection." + _DIFF_HINT,
-    "cte": "The audit cannot trace this CTE structure." + _DIFF_HINT,
-    "source": "The audit cannot trace this table source." + _DIFF_HINT,
-    "other": "The audit cannot trace this query shape." + _DIFF_HINT,
+    "distinct": "Cannot trace DISTINCT." + _DIFF_HINT,
+    "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
+    "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
+    "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
+    "subquery": "Ask the owner to check the subquery separately.",
+    "invalid_key": "Ask the owner for one existing source key column. Composite keys are unsupported.",
+    "set_operation": "Ask the owner to check each set operation input separately.",
+    "multiple_joins": "Ask the owner to check one join per step.",
+    "join_type": "Only inner and left joins are traceable." + _DIFF_HINT,
+    "join_condition": "Joins require column equalities." + _DIFF_HINT,
+    "aggregate": "Ask the owner to check input rows separately from aggregates.",
+    "expression": "Cannot trace this expression." + _DIFF_HINT,
+    "key_projection": "Ask the owner to project the source key directly through every step.",
+    "cte": "Ask the owner to check each CTE separately.",
+    "source": "Ask the owner for a table or view as the source.",
+    "other": "Cannot trace this query shape." + _DIFF_HINT,
 }
 
 
 class CheckError(ValueError):
-    """A configured check could not run. Retry with run_checks(project, **error.retry)."""
+    """Run next_call if present. Use retry for the failed check after correction."""
 
-    def __init__(self, message, name, limit, *, reason=None):
+    def __init__(self, message, name, limit, *, reason=None, remaining=None):
         self.reason = reason
         self.retry = {"names": [name], "limit": limit}
-        super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
+        self.next_call = {"names": remaining, "limit": limit} if remaining else None
+        if reason:
+            action = "Fix before retry." if remaining else "Stop. Fix the report first."
+            self.hint = f"{_SHAPE_HINTS[reason]} {action}"
+            super().__init__(f"{message} {self.hint} After correction: {json.dumps(self.retry)}")
+        else:
+            super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
 
 
 def _check_specific(err):
@@ -138,16 +147,16 @@ def run_checks(project, names=None, *, limit=3) -> dict:
     try:
         return _execute(checks, connect, limit)
     except Exception as failure:
-        error = _execution_error(failure, limit)
+        error = _execution_error(failure, limit, checks)
     # Keep the private exception and loaded SQL out of the public traceback.
     del checks, connect
     raise error
 
 
-def _execution_error(failure, limit):
+def _execution_error(failure, limit, checks):
     err = failure.error if isinstance(failure, _CheckFailure) else failure
     if isinstance(err, UnsupportedSQLShape):
-        message = "Unsupported audit query shape. Check the configured SQL and key projection."
+        message = "Unsupported audit query shape."
         if isinstance(err, _PlusMacroError):
             message = "Unsupported audit query shape. " + _PlusMacroError.message
         reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
@@ -155,7 +164,8 @@ def _execution_error(failure, limit):
         message = "Cannot execute checks. Verify configured sources, queries and columns."
         reason = None
     if isinstance(failure, _CheckFailure) and _check_specific(err):
-        return CheckError(message, failure.name, limit, reason=reason)
+        remaining = [name for name, _, _ in checks if name != failure.name] if reason else None
+        return CheckError(message, failure.name, limit, reason=reason, remaining=remaining)
     return ValueError(message)
 
 
@@ -163,8 +173,10 @@ def _execute(checks, connect, limit):
     for name, kind, args in checks:
         if kind == "audit":
             try:
+                if not isinstance(args["key"], str) or not args["key"].strip():
+                    raise UnsupportedSQLShape("Expected a single audit key.", reason="invalid_key")
                 args["sql"] = load_sql(args["sql"])
-                args["_sample_inputs"] = False
+                args["_agent"] = True
             except (OSError, ValueError) as err:
                 raise _CheckFailure(name, err) from err
     report = _run_checks(checks, connect, limit)

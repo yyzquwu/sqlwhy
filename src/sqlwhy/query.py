@@ -111,18 +111,20 @@ def _scalar(expr, clause, sql):
                                       reason="expression")
         if isinstance(node, exp.In) and _extra(node, {"this", "expressions"}):
             raise UnsupportedSQLShape(f"{clause} IN only supports a list of scalar expressions",
-                                      reason="expression")
+                                      reason="subquery" if node.args.get("query") else "expression")
         if type(node) in _SCALARS:
             continue
         if isinstance(node, exp.AggFunc):
             raise UnsupportedSQLShape(f"{clause} does not support aggregate functions", reason="aggregate")
         if isinstance(node, exp.Window):
             raise UnsupportedSQLShape(f"{clause} does not support window functions", reason="window_function")
+        reason = "subquery" if isinstance(node, (exp.Exists, exp.Subquery)) else "expression"
         if isinstance(node, exp.Func):
             start, end = node.meta.get("start"), node.meta.get("end")
             name = sql[start:end + 1] if start is not None and end is not None else node.sql_name()
-            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason="expression")
-        reason = "aggregate" if isinstance(node, exp.Filter) else "expression"
+            raise UnsupportedSQLShape(f"{clause} does not support the {name.upper()} function", reason=reason)
+        if isinstance(node, exp.Filter):
+            reason = "aggregate"
         raise UnsupportedSQLShape(f"{clause} does not support {type(node).__name__} expressions", reason=reason)
 
 
@@ -199,6 +201,8 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     extra = _extra(stmt, {"from_", "joins", "expressions", "where", "order"})
     if extra:
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
+        if extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit)):
+            reason = "limit"
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason)
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
