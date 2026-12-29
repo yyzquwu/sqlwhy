@@ -2,12 +2,18 @@
 
 The CLI runs locally. Use deterministic input tables or views built from the same data snapshot. A row-count or value difference describes the data; the expected grain and the business decision belong to the author of the check.
 
+## Joins after 2.3.0
+
+Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. To mix ON and USING, split the joins into linear CTEs and give duplicate names unique aliases. For NATURAL joins, list the shared columns explicitly in USING.
+
+DuckDB compares all listed columns for equality. NULL never matches NULL. The merged column keeps the left value, type, spelling and position, including on unmatched LEFT rows. `*` skips the corresponding right columns. Qualified stars include all columns on that side. Use the left key or merged name for an audit. A qualified right column can appear in the report but cannot identify the source row. The same join rules apply to GROUP BY input audits within their existing SELECT and grouping limits.
+
 ## Upgrading from 2.2
 
 - Opt into the [GROUP BY input audit](#optional-group-by-input-audit) with `--before-group-by`, `before_group_by = true` in TOML or `before_group_by=True` in Python. Read `scope` and `input_rows` for these checks. A pass covers input counts only.
 - Use ISO text for DATE and plain TIMESTAMP trace targets. Integer targets now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.2 could return `source_absent`.
 - Text audit examples now show joins that dropped source rows even when the row count stayed the same.
-- Agent check errors without a reason now say to stop and retry only after correction. Join hints specify explicit `ON` column equalities.
+- Agent check errors without a reason now say to stop and retry only after correction.
 
 ## Upgrading from 2.1
 

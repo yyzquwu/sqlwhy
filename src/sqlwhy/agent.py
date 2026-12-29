@@ -27,6 +27,7 @@ _DETAIL_HINTS = {
     "eligible_group": "Ask the owner to set before_group_by = true to check rows before GROUP BY, not totals.",
     "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
     "subquery": "Cannot trace this subquery. Ask the owner for a saved-output diff of the final result.",
+    "using": "Ask the owner to check that each USING name exists unambiguously on both sides with comparable types.",
     "plus": _PlusMacroError.message + " Ask the owner to diff saved outputs.",
 }
 _SHAPE_HINTS = {
@@ -37,7 +38,7 @@ _SHAPE_HINTS = {
     "set_operation": "Ask the owner for a saved-output diff of the final result.",
     "multiple_joins": "Ask the owner to check one join per step.",
     "join_type": "Only inner and left joins are traceable." + _DIFF_HINT,
-    "join_condition": "Joins require explicit ON column equalities. USING is unsupported." + _DIFF_HINT,
+    "join_condition": "Joins require ON column equalities or USING with shared names." + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression." + _DIFF_HINT,
     "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",

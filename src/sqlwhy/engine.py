@@ -9,7 +9,7 @@ from decimal import Context, Decimal, InvalidOperation
 import duckdb
 
 from .chain import ChainStep, _label, parse_chain, trace_sql
-from .query import _FOLD, Query, UnsupportedSQLShape, _projected_keys, _with_context, needs_native_guard, parse_query
+from .query import _FOLD, Join, Query, UnsupportedSQLShape, _projected_keys, _with_context, needs_native_guard, parse_query
 
 _ID = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
 _KEY = re.compile(rf"(?:(?P<qual>{_ID})\s*\.\s*)?(?P<col>{_ID})")
@@ -39,7 +39,7 @@ def _key_column(plan: Query, key: str, source_names=None) -> str:
     if qualifier:
         name = _unquote(qualifier).translate(_FOLD)
         alias = plan.base_alias.translate(_FOLD)
-        related = {ident.translate(_FOLD) for ident in (plan.right_alias, plan.right_name) if ident}
+        related = {ident.translate(_FOLD) for join in plan.joins for ident in (join.right_alias, join.right_name)}
         if name != alias and (name != plan.base_name.translate(_FOLD) or name in related):
             raise ValueError(f"The key must refer to the source table ({plan.base_alias}).")
     col = _unquote(col)
@@ -74,7 +74,8 @@ def _key_metadata(connection, plan, columns):
 
 def _cte_name(label: str, plan: Query, relations=()) -> str:
     name = f"__sqlwhy_{label}"
-    reserved = {ident.translate(_FOLD) for ident in (plan.base_name, plan.right_name, *relations) if ident}
+    reserved = {ident.translate(_FOLD) for ident in (plan.base_name, *relations)}
+    reserved.update(join.right_name.translate(_FOLD) for join in plan.joins)
     while name in reserved:
         name += "_"
     return name
@@ -153,16 +154,21 @@ def _scan(plan: Query, key_filter: str, columns: list[str], native_only=False, t
     rows = _cte_name("rows", plan, relations)
     ctes, stats = [], []
     args = 1
-    if plan.join_sql:
-        source = _cte_name("source", plan, relations)
-        unmatched = _cte_name("unmatched", plan, relations)
+    # Each join consumes every row of the preceding prefix, including
+    # duplicates and null-extended rows. Keep USING native even for ANTI.
+    left = plan.base_sql
+    for index, step in enumerate(plan.joins):
+        suffix = str(index) if index else ""
+        source = _cte_name("source" + suffix, plan, relations)
+        unmatched = _cte_name("unmatched" + suffix, plan, relations)
         ctes.extend([
-            f"{source} AS (SELECT 1 FROM {plan.base_sql} {key_filter})",
-            f"{unmatched} AS (SELECT 1 FROM {plan.base_sql} ANTI JOIN {plan.right_sql}"
-            f" ON {plan.on_sql}\n{key_filter})",
+            f"{source} AS (SELECT 1 FROM {left} {key_filter})",
+            f"{unmatched} AS (SELECT 1 FROM {left} ANTI JOIN {step.right_sql}"
+            f" {step.condition}\n{key_filter})",
         ])
         stats.extend([f"(SELECT system.main.count(*) FROM {source})", f"(SELECT system.main.count(*) FROM {unmatched})"])
         args += 2
+        left += " " + step.sql
 
     stats.append("system.main.count(*)")
     select, fields = "1", ""
@@ -215,8 +221,8 @@ def _json(value):
     return str(value)
 
 
-def _join_stage(plan: Query, source: int, unmatched: int, joined: int) -> dict:
-    left = plan.join_kind == "left"
+def _join_stage(join: Join, source: int, unmatched: int, joined: int) -> dict:
+    left = join.kind == "left"
     preserved = unmatched if left else 0
     removed = unmatched - preserved
     pairs = joined - preserved
@@ -228,11 +234,11 @@ def _join_stage(plan: Query, source: int, unmatched: int, joined: int) -> dict:
     )
     return {
         "stage": "join",
-        "clause": plan.join_sql,
+        "clause": join.sql,
         "before": source,
         "after": joined,
         "detail": detail,
-        "join_kind": plan.join_kind,
+        "join_kind": join.kind,
         "matched_source_rows": source - unmatched,
         "matched_pairs": pairs,
         "unmatched_source_rows": unmatched,
@@ -423,7 +429,8 @@ def _trace_stages(connection, plan, keys, parameters, prepared, prefix="", relat
     statement, repeats = _scan(plan, "WHERE " + " AND ".join(predicates), columns if sample_inputs else [],
                                native_only=native_only, text_inputs=text_inputs, prefix=prefix, relations=relations)
     stats = _trace_query(connection, statement, bindings * repeats, plan, label)
-    source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
+    source = stats[0]
+    joined, *where = stats[2 * len(plan.joins):]
     stages = [{
         "stage": "source",
         "clause": f"FROM {plan.base_sql}",
@@ -431,8 +438,9 @@ def _trace_stages(connection, plan, keys, parameters, prepared, prefix="", relat
         "after": source,
         "detail": f"Found {source} matching source row{'s' if source != 1 else ''}.",
     }]
-    if plan.join_sql:
-        stages.append(_join_stage(plan, source, unmatched, joined))
+    for index, join in enumerate(plan.joins):
+        before, unmatched, after = stats[2 * index:2 * index + 3]
+        stages.append(_join_stage(join, before, unmatched, after))
     if plan.where_sql:
         stage = _where_stage(plan, joined, where)
         if plan.where_columns and not columns:
@@ -497,7 +505,7 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
                 names, types = _key_metadata(connection, plan, key_col)
                 aliases = [(name,) for name in names]
             report = connection.execute(f"DESCRIBE {step.statement_sql}").fetchall()
-            right = _columns(connection, plan.right_sql, prefix)
+            right = tuple(_columns(connection, join.right_sql, prefix) for join in plan.joins)
             outputs = [column[0] for column in report]
             projections = [_projected_keys(plan, names, source_names, right, outputs) for names in aliases]
             if any(report[i][1] != str(kind) for group, kind in zip(projections, types, strict=True) for i in group):
@@ -514,8 +522,11 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
 
     if statement is not None:
         connection.execute(f"DESCRIBE {statement}")
-    relations = tuple(name for step in steps for name in (step.name, step.query.base_name, step.query.right_name)
-                      if name is not None)
+    relations = tuple(
+        name for step in steps
+        for name in (step.name, step.query.base_name, *(join.right_name for join in step.query.joins))
+        if name is not None
+    )
     return _BoundChain(tuple(bound), types, tuple(group[0] for group in projections), len(report), relations, statement)
 
 

@@ -189,6 +189,12 @@ class AgentCliTests(unittest.TestCase):
                 self.assertEqual((counts["source_keys"], counts["violation_count"]), (2, 1))
                 self.assertNotIn("primary_payment_id", str(pair))
                 self.assertNotIn("target", str(pair))
+                self.sql.write_text("SELECT * FROM orders o JOIN payments p USING (id)")
+                using = await client.call_tool(TOOL, {"names": ["after"]})
+                self.assertFalse(using.isError, using.content)
+                counts = using.structuredContent["checks"][0]["result"]
+                self.assertEqual((counts["source_keys"], counts["violation_count"]), (2, 2))
+                self.assertNotIn("USING", str(using))
                 config.write_text(original)
                 self.unsupported_query()
                 failure = await client.call_tool(TOOL, {})

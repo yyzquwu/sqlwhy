@@ -80,7 +80,7 @@ def test_predicate_retains_duckdb_list_membership_and_comments():
     ("SELECT * FROM read_csv('sample.csv')", "FROM"),
     ("SELECT * FROM 'sample.csv'", "FROM"),
     ("SELECT * FROM t NATURAL JOIN u", "NATURAL"),
-    ("SELECT * FROM t LEFT JOIN u USING (id)", "USING"),
+    ("SELECT * FROM t LEFT JOIN u USING (t.id)", "USING"),
     ("SELECT * FROM t RIGHT JOIN u ON t.id = u.id", "INNER JOIN and LEFT JOIN"),
     ("SELECT * FROM t, u", "JOIN ON"),
     ("SELECT * FROM t JOIN u ON t.id >= u.id", "equality"),

@@ -195,7 +195,7 @@ The caller owns the connection and transaction. The CLI opens `--db` read-only o
 
 ## Scope
 
-Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add one INNER or LEFT equijoin and a row-level WHERE. Joins require explicit `ON` column equalities. `JOIN USING` is unsupported. Stages follow logical SQL order. Compound filters are explained as a whole.
+Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add INNER or LEFT equijoins and a row-level WHERE. Use one join with `ON` column equalities or one or more joins with `USING (id, region)` (**USING requires a version newer than 2.3.0**). Stages follow logical SQL order. Compound filters are explained as a whole.
 
 - Audit keys, composite trace keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#python).
 - Ordinary audits (including suite checks) and traces accept `ORDER BY` in the final SELECT or a CTE. Sort by columns, output aliases, one-based positions or `ALL`, with optional `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Explicit sort expressions such as `CAST(...)` and `COLLATE` remain unsupported.
