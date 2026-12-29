@@ -194,7 +194,7 @@ def test_mixed_join_type_precedes_split_advice(db, clause):
     sql = f"SELECT o.region FROM orders o JOIN payments USING(region) {clause}"
     with pytest.raises(UnsupportedSQLShape, match=clause.split()[0]) as failure:
         audit_rows(db, sql, "region", 1)
-    assert failure.value.reason == "join_type"
+    assert failure.value.reason == "multiple_joins"
     assert "one join per CTE" not in str(failure.value)
 
 

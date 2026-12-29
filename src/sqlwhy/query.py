@@ -210,7 +210,7 @@ def _check_plus_macro(connection):
         raise _PlusMacroError(_PlusMacroError.message, reason="expression")
 
 
-def _group_boundary(stmt, tokens, sql):
+def _group_boundary(stmt, tokens, sql, legacy):
     group = stmt.args.get("group")
     if (not group or not group.expressions or group.args.get("all") is not None or _extra(group, {"expressions"})
             or any(isinstance(col, (exp.Rollup, exp.Cube, exp.GroupingSets)) for col in group.expressions)
@@ -230,7 +230,7 @@ def _group_boundary(stmt, tokens, sql):
                                       and not _extra(expr.this, set())):
                 continue
             # DISTINCT applies inside COUNT only. The input query retains every joined row.
-            if isinstance(expr, exp.Count) and isinstance(expr.this, exp.Distinct):
+            if not legacy and isinstance(expr, exp.Count) and isinstance(expr.this, exp.Distinct):
                 distinct = expr.this
                 if (not _extra(distinct, {"expressions"}) and len(distinct.expressions) == 1
                         and _column(distinct.expressions[0])):
@@ -248,9 +248,9 @@ def _after_table(table, tokens):
     return next((i for i, token in enumerate(tokens) if token.start > last_end), len(tokens))
 
 
-def _using_syntax():
+def _using_syntax(reason="join_condition"):
     return UnsupportedSQLShape("Expected a parenthesized list of plain column names, for example USING (k).",
-                               reason="join_condition", _hint="using_syntax")
+                               reason=reason, _hint="using_syntax")
 
 
 def _using_join(join, right, kind, tokens, start, sql):
@@ -280,21 +280,19 @@ def _using_join(join, right, kind, tokens, start, sql):
                 len(right.parts) > 1, condition, using), end + 1
 
 
-def _join_kind(join, has_using):
+def _join_kind(join, reason):
     if join.method:
-        raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type",
-                                  _hint="natural" if join.method == "NATURAL" else None)
+        raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason=reason,
+                                  _hint="natural" if join.method == "NATURAL" else "join_type")
     if _extra(join, {"this", "side", "kind", "on", "using"}):
-        raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason="join_type")
+        raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason=reason, _hint="join_type")
     if (join.side, join.kind) in {("", ""), ("", "INNER")}:
         return "inner"
     if (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
         return "left"
-    if not has_using:
-        raise UnsupportedSQLShape("Only INNER JOIN and LEFT JOIN are supported", reason="join_type")
     name = " ".join(part for part in (join.side, join.kind, "JOIN") if part)
     raise UnsupportedSQLShape(f"{name} is unsupported. Only INNER JOIN and LEFT JOIN are supported",
-                              reason="join_type", _hint="right" if join.side == "RIGHT" else None)
+                              reason=reason, _hint="right" if join.side == "RIGHT" else "join_type")
 
 
 def _bind_using(connection, plan, prefix):
@@ -308,7 +306,7 @@ def _bind_using(connection, plan, prefix):
 
 
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
-                before_group_by=False, defer_using=False) -> Query:
+                before_group_by=False, defer_using=False, legacy=False) -> Query:
     """Extract one SELECT while preserving the original join and filter semantics."""
     try:
         tokens = _DUCKDB.tokenize(sql)
@@ -344,7 +342,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         if before_group_by and not stmt.args.get("group") and not limited and extra != "DISTINCT":
             hint = "no_group"
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason, _hint=hint)
-    group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
+    group_start = _group_boundary(stmt, tokens, sql, legacy) if before_group_by else None
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
         raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")
@@ -352,14 +350,22 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     token_types = {t.start: t.token_type for t in tokens}
     base = _table(src.this, "FROM", token_types)
     joins = stmt.args.get("joins", [])
-    if any(join.args.get("using") == [] for join in joins):
-        raise _using_syntax()
     has_using = any(join.args.get("using") for join in joins)
-    kinds = [_join_kind(join, has_using) for join in joins]
+    # Preserve the first refusal code from 2.3 even when a more specific hint applies.
+    join_reason = "join_condition" if has_using else "join_type"
+    if len(joins) > 1:
+        join_reason = "multiple_joins"
+    if legacy and join_reason != "join_type":
+        raise UnsupportedSQLShape(reason=join_reason)
+    if any(join.args.get("using") == [] for join in joins):
+        raise _using_syntax(join_reason)
+    kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
         raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
-        raise UnsupportedSQLShape("Mixed joins can leave ambiguous USING columns. Use one join per CTE.",
+        advice = ("Check a separate ungrouped query without --before-group-by or diff saved totals."
+                  if before_group_by else "Use one join per CTE.")
+        raise UnsupportedSQLShape(f"Mixed joins can leave ambiguous USING columns. {advice}",
                                   reason="multiple_joins", _hint="mixed")
     start = _after_table(base, tokens)
     parsed = []

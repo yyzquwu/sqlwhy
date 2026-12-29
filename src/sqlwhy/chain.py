@@ -30,11 +30,11 @@ def _label(name):
     return "Final SELECT" if name is None else f"CTE {name!r}"
 
 
-def _step(sql, start, end, prefix_end, name, connection, check_plus):
+def _step(sql, start, end, prefix_end, name, connection, check_plus, legacy):
     try:
         prefix = sql[:prefix_end] + "\n" if prefix_end else ""
         query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus,
-                            defer_using=True)
+                            defer_using=True, legacy=legacy)
     except ValueError as err:
         raise _with_context(err, f"{_label(name)}: {err}") from err
     return ChainStep(name, query, sql, prefix_end, start)
@@ -67,13 +67,13 @@ def _body_end(tokens, start, name):
     raise ValueError(f"{_label(name)}: missing closing parenthesis")
 
 
-def _plan(sql, spans, names, connection):
+def _plan(sql, spans, names, connection, legacy):
     steps = []
     previous = None
     # Share a successful catalog check only within this report.
     check_plus = cache(_check_plus_macro)
     for span in spans:
-        step = _step(sql, *span, connection, check_plus)
+        step = _step(sql, *span, connection, check_plus, legacy)
         q = step.query
         label = _label(step.name)
         base = q.base_name.translate(_FOLD)
@@ -94,7 +94,7 @@ def _plan(sql, spans, names, connection):
     return tuple(steps)
 
 
-def parse_chain(sql: str, *, connection=None) -> tuple[ChainStep, ...] | None:
+def parse_chain(sql: str, *, connection=None, legacy=False) -> tuple[ChainStep, ...] | None:
     """Validate every SELECT and return ordered CTE steps followed by the final SELECT."""
     try:
         tokens = _DUCKDB.tokenize(sql)
@@ -111,9 +111,9 @@ def parse_chain(sql: str, *, connection=None) -> tuple[ChainStep, ...] | None:
         spans.extend(_spans(sql, tokens, names))
     except ValueError:
         # A malformed or unsupported header must not mask an earlier invalid step.
-        _plan(sql, spans, names, connection)
+        _plan(sql, spans, names, connection, legacy)
         raise
-    return _plan(sql, spans, names, connection)
+    return _plan(sql, spans, names, connection, legacy)
 
 
 def _spans(sql, tokens, names):

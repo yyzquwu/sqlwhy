@@ -230,10 +230,9 @@ def _join_stage(join: Join, source: int, unmatched: int, joined: int) -> dict:
     removed = unmatched - preserved
     pairs = joined - preserved
     action = "preserved" if left else "removed"
-    suffix = " with NULLs on the right" if left else ""
     detail = (
         f"The join produced {pairs} matched pair{'s' if pairs != 1 else ''} "
-        f"and {action} {unmatched} unmatched source row{'s' if unmatched != 1 else ''}{suffix}."
+        f"and {action} {unmatched} unmatched source row{'s' if unmatched != 1 else ''}."
     )
     return {
         "stage": "join",

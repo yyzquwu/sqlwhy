@@ -235,6 +235,21 @@ class AgentCliTests(unittest.TestCase):
                     if reason:
                         self.assertIn("Stop", message)
                         self.assertNotIn("Next:", message)
+                self.sql.write_text(
+                    "WITH a AS (SELECT o.id FROM orders o WHERE s::INT > 0 AND id > 0) "
+                    "SELECT id FROM a WHERE id = 41")
+                self.sql.with_name("cte_broken.sql").write_text("SELECT o.id FROM orders o")
+                config.write_text(original.replace("expect_rows = 1", "expect_rows = 0"))
+                failure = await client.call_tool(TOOL, {"limit": 2})
+                self.assertTrue(failure.isError)
+                message = failure.content[0].text
+                self.assertNotIn("marker_", message)
+                self.assertIn("limit: 0", message)
+                retry, remaining = message.split("Retry: ")[1].split(" Next: ")
+                self.assertEqual(json.loads(remaining), {"names": ["before"], "limit": 2})
+                self.assertEqual(json.loads(retry), {"names": ["after"], "limit": 0})
+                totals = await client.call_tool(TOOL, json.loads(retry))
+                self.assertEqual(totals.structuredContent["failed_checks"], 1)
         logs.seek(0)
         output = logs.read()
         self.assertNotIn("private_literal", output)

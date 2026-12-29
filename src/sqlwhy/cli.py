@@ -54,9 +54,17 @@ def _nonnegative_int(raw):
     return count
 
 
+class _Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            advice = " Run one check per measure." if self.dest == "value" else ""
+            parser.error(f"{option_string} can be specified only once.{advice}")
+        setattr(namespace, self.dest, values)
+
+
 def _inputs(parser):
     inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--db", type=Path, help="existing DuckDB file opened read-only")
+    inputs.add_argument("--db", action=_Once, type=Path, help="existing DuckDB file opened read-only")
     inputs.add_argument("--table", action="append", metavar="NAME=FILE",
                         help="local CSV or Parquet file to load as NAME (repeatable)")
 
@@ -87,7 +95,7 @@ def _parser(command):
         _inputs(parser)
         parser.add_argument("--key", action="append", required=True, help="baseline key column (same name on both sides by default)")
         parser.add_argument("--after-key", action="append", help="if renamed, repeat for every candidate key column in order")
-        parser.add_argument("--value", help="compare values in this column within each key, including duplicates")
+        parser.add_argument("--value", action=_Once, help="compare values in this column within each key, including duplicates")
         parser.add_argument("--limit", type=_nonnegative_int, default=5, help="maximum examples (default: 5)")
         parser.add_argument("--json", action="store_true", help="print the result as JSON")
         return parser
@@ -138,8 +146,8 @@ def _parser(command):
                                  "maximum audit examples (default: 5)")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
     if not audit:
-        parser.add_argument("--expect", choices=STATUSES, help="exit 1 when the trace status differs")
-    parser.add_argument("--expect-rows", metavar="N", type=_nonnegative_int, required=audit,
+        parser.add_argument("--expect", action=_Once, choices=STATUSES, help="exit 1 when the trace status differs")
+    parser.add_argument("--expect-rows", action=_Once, metavar="N", type=_nonnegative_int, required=audit,
                         help="exit 1 when any source key has a different row count in the selected scope"
                         if audit else "expected report rows per source key")
     return parser
@@ -262,7 +270,7 @@ def _cli_error(parser, err):
     if isinstance(err, UnsupportedSQLShape):
         command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
         if err.reason == "distinct":
-            command += "\nFor any other column add --value MEASURE."
+            command = f"Compare a measure:\n{command} --value MEASURE\nOnly key columns:\n{command}"
         else:
             command += " --value MEASURE"
         msg += ("\n\nSave both outputs as tables or views. "

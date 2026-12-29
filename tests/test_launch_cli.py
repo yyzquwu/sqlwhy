@@ -171,3 +171,31 @@ def test_qualifiers_and_wrapped_select(mode, sql, diagnostic, suggest_diff, inpu
     assert diagnostic in err
     assert (DIFF in err) == suggest_diff
     assert (ISSUE in err) == suggest_diff
+
+
+@pytest.mark.parametrize("args, message", [
+    (["diff", "a", "b", "--key", "id", "--db", "a.db", "--value", "sales", "--value=region"],
+     "one check per measure"),
+    (["diff", "a", "b", "--key", "id", "--db", "a.db", "--db", "b.db"], "--db"),
+    (["audit", "ok.sql", "--db", "a.db", "--key", "id", "--expect-r", "0", "--expect-rows=1"], "--expect-rows"),
+    (["demo", "--expect", "present", "--expect", "removed"], "--expect"),
+    (["demo", "--expect-rows", "1", "--expect-rows", "0"], "--expect-rows"),
+])
+def test_repeated_scalar_options(args, message, capsys):
+    err = cli_error(args, capsys)
+    assert "specified only once" in err and message in err
+
+
+def test_distinct_diff_commands_are_labelled(inputs, capsys):
+    Path("report.sql").write_text("SELECT DISTINCT id, shipping FROM orders")
+    err = cli_error(["report.sql", "--trace", "id=42", *inputs], capsys)
+    assert f"Compare a measure:\n  {DIFF} --value MEASURE" in err
+    assert f"Only key columns:\n  {DIFF}\n" in err
+
+
+def test_grouped_mixed_join_recovery(inputs, capsys):
+    Path("report.sql").write_text("SELECT id FROM orders o JOIN orders p USING(id) "
+                                  "JOIN orders q ON o.id=q.id GROUP BY id")
+    err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", "--before-group-by", *inputs], capsys)
+    assert "one join per CTE" not in err
+    assert "separate ungrouped query" in err

@@ -1,5 +1,7 @@
 """Audit the report row count for every distinct left-source key in DuckDB."""
 
+import duckdb
+
 from .chain import _label, parse_chain
 from .engine import (
     Key, _KEY_TYPES, _bind_chain, _columns, _cte_name, _json, _key_columns, _key_metadata,
@@ -9,6 +11,10 @@ from .query import UnsupportedSQLShape, _FOLD, parse_query, projected_key
 
 GROUP_SCOPE = "GROUP BY input rows only (separate count per source key). Excludes totals, HAVING and grouped rows."
 _BIGINT_MAX = 2**63 - 1
+
+
+class _ExampleFailure(ValueError):
+    """The agent can retry completed totals without tracing examples."""
 
 
 def _check_types(types, label=""):
@@ -151,15 +157,20 @@ def audit_rows(connection, sql: str, key: Key, expected_rows: int, limit: int = 
 
     examples = []
     if samples:
-        prepared = (_prepare_chain_trace(connection, chain, sample_inputs=_sample_inputs) if steps is not None
-                    else _prepare_trace(connection, plan, sample_inputs=_sample_inputs))
-        for sample in samples:
-            value = sample["value"]
-            trace = (_trace_chain(connection, chain, key, value, prepared) if steps is not None
-                     else _trace(connection, plan, key, key_col, value, prepared))
-            if (trace["output_rows"], trace["stages"][0]["after"]) != (sample["output_rows"], sample["source_rows"]):
-                raise ValueError("Audit example counts changed or could not be reproduced by the trace.")
-            examples.append(trace)
+        try:
+            prepared = (_prepare_chain_trace(connection, chain, sample_inputs=_sample_inputs) if steps is not None
+                        else _prepare_trace(connection, plan, sample_inputs=_sample_inputs))
+            for sample in samples:
+                value = sample["value"]
+                trace = (_trace_chain(connection, chain, key, value, prepared) if steps is not None
+                         else _trace(connection, plan, key, key_col, value, prepared))
+                if (trace["output_rows"], trace["stages"][0]["after"]) != (sample["output_rows"], sample["source_rows"]):
+                    raise ValueError("Audit example counts changed or could not be reproduced by the trace.")
+                examples.append(trace)
+        except duckdb.Error as err:
+            if _sample_inputs:
+                raise
+            raise _ExampleFailure() from err
     return {
         "key": _json(key), "expected_rows": expected_rows,
         "source_rows": source_rows, "source_keys": source_keys,

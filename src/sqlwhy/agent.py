@@ -5,7 +5,8 @@ import json
 import duckdb
 
 from ._logging import suppress_sqlglot_logs
-from .audit import GROUP_SCOPE
+from .audit import GROUP_SCOPE, _ExampleFailure
+from .chain import parse_chain
 from .diff import _diff_scope
 from .engine import _key_columns, _parts
 from .files import load_sql
@@ -29,11 +30,12 @@ _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs
 _DETAIL_HINTS = {
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
-    "eligible_group": "Ask the owner to set before_group_by = true to check rows before GROUP BY, not totals.",
+    "eligible_group": "Ask the owner to set before_group_by = true with an existing source key. Input rows only, not totals.",
     "limit": "Cannot trace LIMIT/OFFSET. " + _DIFF_HINT,
     "subquery": "Cannot trace this subquery. " + _DIFF_HINT,
     "using_syntax": "Ask the owner for parenthesized column names, for example USING (k).",
     "using": "Ask the owner to check that each USING name exists unambiguously on both sides with comparable types.",
+    "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
     "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
     "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
     "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
@@ -46,7 +48,7 @@ _SHAPE_HINTS = {
     "invalid_key": "Ask the owner for distinct existing key columns on the leftmost source table.",
     "set_operation": _DIFF_HINT,
     "multiple_joins": "Ask the owner to check one join per step.",
-    "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
+    "join_type": _DETAIL_HINTS["join_type"],
     "join_condition": "Joins require ON column equalities or USING with shared names. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression. " + _DIFF_HINT,
@@ -59,18 +61,24 @@ _INPUT_HINTS = {
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
     "multiple_joins": "Ask the owner to check one join per step without before_group_by.",
-    "mixed": "Ask the owner for one join per CTE without before_group_by.",
+    "mixed": "Ask the owner for a separate ungrouped query without before_group_by.",
 }
 
 
 class CheckError(ValueError):
-    """Run next_call if present. Use retry for the failed check after correction."""
+    """Run next_call if present. Follow the hint when retrying the failed check."""
 
     def __init__(self, message, name, limit, *, reason=None, hint=None, remaining=None):
         self.reason = reason
         self.retry = {"names": [name], "limit": limit}
         self.next_call = {"names": remaining, "limit": limit} if remaining else None
-        if reason:
+        if reason == "example_trace":
+            self.retry["limit"] = 0
+            self.hint = f"{message} Retry with limit: 0 for totals without changing the check."
+            if remaining:
+                self.hint += " Run next for all other checks."
+            super().__init__(f"{self.hint} Retry: {json.dumps(self.retry)}")
+        elif reason:
             action = "Next includes earlier checks." if remaining else "Stop."
             self.hint = f"{hint} No results. {action}"
             super().__init__(f"{message} {self.hint} After correction: {json.dumps(self.retry)}")
@@ -201,8 +209,29 @@ def _audit_hint(err, reason, args):
     return hint
 
 
+def _stable_reason(args, reason):
+    # Only on refusal, replay the 2.3 parser boundaries without binding or running SQL.
+    # The current diagnostic still supplies the actionable hint.
+    sql = args.get("sql")
+    if not isinstance(sql, str) or ("using" not in sql.lower() and not args.get("before_group_by")):
+        return reason
+    grouped = args.get("before_group_by", False)
+    try:
+        if grouped or parse_chain(sql, legacy=True) is None:
+            parse_query(sql, before_group_by=grouped, legacy=True)
+    except UnsupportedSQLShape as old:
+        return old.reason
+    except ValueError:
+        pass
+    return reason
+
+
 def _execution_error(failure, limit, checks):
     err = failure.error if isinstance(failure, _CheckFailure) else failure
+    if isinstance(failure, _CheckFailure) and isinstance(err, _ExampleFailure) and _check_specific(err):
+        remaining = [name for name, _, _ in checks if name != failure.name]
+        return CheckError("Totals succeeded but examples failed.", failure.name, limit,
+                          reason="example_trace", remaining=remaining)
     if isinstance(err, UnsupportedSQLShape):
         message = "Unsupported audit query shape."
         reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
@@ -213,6 +242,8 @@ def _execution_error(failure, limit, checks):
         if grouped and err._hint != "no_group" and _DIFF_HINT not in hint:
             hint = _DIFF_HINT + " " + hint
         hint = hint.format(diff=_DIFF_ACTION)
+        if not isinstance(err, _PlusMacroError):
+            reason = _stable_reason(args, reason)
     else:
         hint = None
         message = "Cannot execute checks. Verify configured sources, queries and columns."
