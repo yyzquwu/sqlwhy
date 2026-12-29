@@ -408,6 +408,30 @@ def test_shape_reason(tmp_path, reason, sql):
     assert failure.value.retry == {"names": ["after"], "limit": 0}
 
 
+def test_grouped_distinct_count_and_using_recovery(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    cfg.write_text(cfg.read_text() + "\nbefore_group_by = true\n")
+    sql = folder / "cte_report.sql"
+    sql.write_text("SELECT count(DISTINCT id) FROM orders o GROUP BY id")
+    assert run_checks(cfg, ["after"])["failed_checks"] == 0
+    sql.write_text("SELECT count(DISTINCT id) FROM orders o JOIN payments USING (id) GROUP BY id")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, ["after"])
+    assert failure.value.reason == "join_condition"
+    assert "USING" in failure.value.hint
+    assert 'value = "MEASURE"' in failure.value.hint
+    assert "full group key in both outputs" in failure.value.hint
+    assert "one check each" in failure.value.hint
+    assert "misses changed totals" in failure.value.hint
+    assert "Fix the report" not in failure.value.hint
+    sql.write_text("SELECT count(DISTINCT o.id) FROM orders o RIGHT JOIN payments p ON o.id=p.id GROUP BY o.id")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, ["after"])
+    assert failure.value.reason == "join_type"
+    assert "Only inner and left joins" in failure.value.hint
+
+
 def test_using_join_hint(tmp_path):
     folder = copytree(DEMO.parent, tmp_path / "audit")
     (folder / "cte_report.sql").write_text("SELECT o.id FROM orders o JOIN payments p USING (id)")
@@ -477,6 +501,8 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
 
 
 @pytest.mark.parametrize("query,reason,hint", [
+    ("distinct id from orders", "distinct", "DISTINCT"),
+    ("id from orders limit 1", "other", "LIMIT/OFFSET"),
     ("id from orders group by id limit 1", "other", "LIMIT/OFFSET"),
     ("id from orders group by id offset 1", "other", "LIMIT/OFFSET"),
     ("id from orders group by id order by id", "other", "query shape"),
@@ -491,7 +517,7 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
     ("row_number() over () from orders group by id", "window_function", "ranks"),
     ("id from orders group by id window w as ()", "window_function", "ranks"),
     ("count(*) filter(where id>0) from orders group by id", "aggregate", "aggregates"),
-    ("count(distinct id) from orders group by id", "aggregate", "aggregates"),
+    ("count(distinct id+1) from orders group by id", "aggregate", "aggregates"),
     ("id+1 from orders group by id", "expression", "expression"),
     ("(select 1) from orders group by id", "expression", "subquery"),
 ])
@@ -505,14 +531,18 @@ def test_group_input_refusal(tmp_path, query, reason, hint):
     assert failure.value.reason == reason
     assert hint in failure.value.hint
     assert "before_group_by = true" not in failure.value.hint
-    if hint in ("separate", "ranks", "LIMIT/OFFSET", "aggregates"):
+    if hint in ("DISTINCT", "LIMIT/OFFSET"):
+        assert "saved-output diff" in failure.value.hint
+        assert "Nothing besides the key? Compare keys only." in failure.value.hint
+        assert "omit before_group_by" not in failure.value.hint
+    if hint in ("separate", "ranks", "aggregates"):
         assert "without before_group_by" in failure.value.hint
 
 
 @pytest.mark.parametrize("sql", [
     "select id from orders o group by id having count(*) > 1",
     "select id from orders o group by rollup(id)",
-    "select count(distinct id) from orders o group by id",
+    "select count(distinct id+1) from orders o group by id",
     "select count(*) filter(where id > 0) from orders o group by id",
     "select id from orders o group by id order by id",
     "select o.id from orders o join payments p on o.id < p.id group by o.id",

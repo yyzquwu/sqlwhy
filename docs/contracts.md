@@ -4,6 +4,7 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 
 ## Upgrading from 2.2
 
+- Unreleased. If an input audit still refuses a report with `COUNT(DISTINCT column)`, the reason now describes the remaining obstacle where the parser recognizes one.
 - Opt into the [GROUP BY input audit](#optional-group-by-input-audit) with `--before-group-by`, `before_group_by = true` in TOML or `before_group_by=True` in Python. Read `scope` and `input_rows` for these checks. A pass covers input counts only.
 - Use ISO text for DATE and plain TIMESTAMP trace targets. Integer targets now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.2 could return `source_absent`.
 - Text audit examples now show joins that dropped source rows even when the row count stayed the same.
@@ -36,7 +37,7 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 | --- | --- | --- |
 | `sqlwhy report.sql --trace KEY=VALUE …` | An explicit status or row-count expectation fails | One key through its source, joins and filters |
 | `sqlwhy audit report.sql --key COLUMN --expect-rows N …` | Any distinct source key produces a different count | Total violations plus bounded traces |
-| `sqlwhy diff BEFORE AFTER --key COLUMN …` | A key's multiplicity changes, or its compared values change when `--value` is set | Complete per-category counts plus bounded example keys |
+| `sqlwhy diff BEFORE AFTER --key COLUMN --value MEASURE …` | A key's multiplicity changes, or its compared values change when `--value` is set | Complete per-category counts plus bounded example keys |
 | `sqlwhy check project.toml` | Any named check fails | All completed checks in file order |
 
 Exit 0 means completion with the supplied expectations met. Exit 2 means the command could not complete. For CLI JSON on completed runs, read stdout regardless of exit 0 or 1. On an input or execution error, read stderr. For a suite execution error, the CLI reports the failing check and emits no partial JSON report. Standalone traces can write expectation diagnostics to stderr on exit 1. `--limit 0` preserves totals and suppresses examples for audit, diff and check.
@@ -60,7 +61,7 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 
 Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key (unreleased). Version 2.3.0 and earlier silently keep only the last repeated flag. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
 
-An audit's key refers to the leftmost source column before any rename. A diff's key names a column of each saved output; use `after_key` for a renamed candidate column. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. A diff checks multiplicities and optionally one column's values. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
+Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. Include the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total or other column that matters, one check each. Omit it if the outputs hold nothing besides the key. A key-only diff counts rows per key and misses changed totals. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
 ## Optional GROUP BY input audit
 
@@ -79,8 +80,8 @@ The agent runs only the scope configured by the owner.
 
 Use a single SELECT with a final GROUP BY on column names and the usual
 source, join and filter restrictions. Project columns, simple SUM, AVG, MIN,
-MAX or COUNT of a column, or COUNT(*). The source key may be absent from
-the projection. CTEs, HAVING, GROUP BY ALL, grouping extensions, DISTINCT,
+MAX or COUNT of a column, COUNT(*) or `COUNT(DISTINCT column)` (unreleased). The source key may be absent from
+the projection. CTEs, HAVING, GROUP BY ALL, grouping extensions, SELECT DISTINCT,
 FILTER, windows, ordering and limits are refused in this mode.
 
 ## Machine-readable results
@@ -91,7 +92,7 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 - An ordinary audit includes `source_rows`, `source_keys`, `report_rows`, `expected_rows`, `key`, `violation_count`, and `examples`. NULL source keys form one group.
 - An explicit input audit uses `input_rows` in place of `report_rows`. Example `output_rows` and `expected_rows` refer to the input of GROUP BY. The scope label appears on the standalone result or on the suite and agent check beside `passed`, and in agent discovery.
 - A diff includes `before_rows`, `after_rows`, `added_keys`, `removed_keys`, `increased_keys`, `decreased_keys`, `changed_keys` and `examples`. The four categories are disjoint. With `value`, `modified_keys` is a fifth category for equal key counts but different value multiplicities. Examples include key and row counts. Value examples show one decreased and one increased value where present, each with both frequencies. A null witness means no such value; a witness whose `value` is null describes SQL NULL. Text comparisons use exact UTF-8 bytes. Compatible numeric comparisons use DuckDB equality for the same type on both sides.
-- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. Source values can appear in text and JSON examples.
+- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. Read agent `scope` alongside `type`. For `audit`, it identifies GROUP BY input counts. For `diff`, the scope warning (unreleased) appears only on passing key-only checks and says “Only rows per key were counted. Values were not compared.” Each combination of key columns counts as one key. The warning also appears in text and Markdown, while suite JSON keeps its existing fields. Source values can appear in text and JSON examples.
 
 ## Agent errors
 
@@ -134,4 +135,4 @@ The source distribution provides two offline adoption examples beyond the trace 
 
 The public imports are `trace_row(connection, sql, key, value)`, `audit_rows(connection, sql, key, expected_rows, limit=5, *, before_group_by=False)`, `diff_rows(connection, before, after, key, *, after_key=None, value=None, limit=5)` and `check_project(path, *, limit=5)`. They return dictionaries. Callers of the first three own their DuckDB connection and transaction. Start a read-only transaction before obtaining counts and examples to guard against concurrent changes to data, macros and other definitions. The CLI and `check_project` handle the transaction for you.
 
-Breaking changes to these contracts require a new major version. The supported SQL shapes and exhibited limitations are documented in the [README](../README.md#scope). A full-output diff runs on already-built tables or views, including outputs from SQL beyond the trace parser's scope.
+Breaking changes to these contracts require a new major version. The supported SQL shapes and exhibited limitations are documented in the [README](../README.md#scope). For grouped tables or views, use `diff_rows(connection, before, after, key, value="MEASURE")`. A key-only diff counts rows per key and misses changed totals.

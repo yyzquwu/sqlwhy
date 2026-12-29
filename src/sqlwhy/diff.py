@@ -6,6 +6,12 @@ from .engine import Key, _ID, _KEY_TYPES, _json, _parts, _quote, _temporal_sql, 
 from .query import _FOLD
 
 
+def _diff_scope(result):
+    if result.get("changed_keys") == 0 and "modified_keys" not in result:
+        return "Only rows per key were counted. Values were not compared."
+    return ""
+
+
 def _relation(name):
     if not isinstance(name, str) or not re.fullmatch(rf"{_ID}(?:\s*\.\s*{_ID}){{0,2}}", name.strip()):
         raise ValueError("Use a table or view name, optionally qualified by schema or catalog.")
@@ -32,7 +38,13 @@ def _display(col, kind):
 
 
 def diff_rows(connection, before: str, after: str, key: Key, *, after_key=None, value=None, limit=5) -> dict:
-    """Compare counts and optionally the multiset of values in one column per key."""
+    """Compare saved outputs with value="MEASURE" for grouped totals.
+
+    Include the full group key in both outputs (list or tuple for multiple columns).
+    Replace MEASURE with each total or column that matters, one check each.
+    Omit value if the outputs hold nothing besides the key.
+    A key-only diff counts rows per key and misses changed totals.
+    """
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
         raise ValueError("limit must be a nonnegative integer.")
     left, right = _relation(before), _relation(after)

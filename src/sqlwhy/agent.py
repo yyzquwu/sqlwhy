@@ -6,6 +6,7 @@ import duckdb
 
 from ._logging import suppress_sqlglot_logs
 from .audit import GROUP_SCOPE
+from .diff import _diff_scope
 from .engine import _key_columns, _parts
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
@@ -20,33 +21,36 @@ _AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "input_r
 _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
          "decreased_keys", "modified_keys", "changed_keys")
 
-_DIFF_HINT = " Ask the owner for a saved-output diff."
+_DIFF_HINT = "Ask the owner for {diff}."
+_DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs (TOML array for multiple columns). '
+                'Nothing besides the key? Compare keys only. In value = "MEASURE", '
+                'replace MEASURE with each relevant total or column, one check each. '
+                'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
     "eligible_group": "Ask the owner to set before_group_by = true to check rows before GROUP BY, not totals.",
-    "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
-    "subquery": "Cannot trace this subquery. Ask the owner for a saved-output diff of the final result.",
-    "plus": _PlusMacroError.message + " Ask the owner to diff saved outputs.",
+    "limit": "Cannot trace LIMIT/OFFSET. " + _DIFF_HINT,
+    "subquery": "Cannot trace this subquery. " + _DIFF_HINT,
+    "plus": _PlusMacroError.message + " " + _DIFF_HINT,
 }
 _SHAPE_HINTS = {
-    "distinct": "Cannot trace DISTINCT." + _DIFF_HINT,
+    "distinct": "Cannot trace DISTINCT. " + _DIFF_HINT,
     "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
     "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
     "invalid_key": "Ask the owner for distinct existing key columns on the leftmost source table.",
-    "set_operation": "Ask the owner for a saved-output diff of the final result.",
+    "set_operation": _DIFF_HINT,
     "multiple_joins": "Ask the owner to check one join per step.",
-    "join_type": "Only inner and left joins are traceable." + _DIFF_HINT,
-    "join_condition": "Joins require explicit ON column equalities. USING is unsupported." + _DIFF_HINT,
+    "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
+    "join_condition": "Joins require explicit ON column equalities. USING is unsupported. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
-    "expression": "Cannot trace this expression." + _DIFF_HINT,
+    "expression": "Cannot trace this expression. " + _DIFF_HINT,
     "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",
-    "cte": "Cannot trace this CTE structure." + _DIFF_HINT,
+    "cte": "Cannot trace this CTE structure. " + _DIFF_HINT,
     "source": "Ask the owner for a plain table or view without a column alias list.",
-    "other": "Cannot trace this query shape." + _DIFF_HINT,
+    "other": "Cannot trace this query shape. " + _DIFF_HINT,
 }
 _INPUT_HINTS = {
-    "limit": "Ask the owner for rows before GROUP BY without before_group_by. LIMIT/OFFSET top-N membership is unchecked.",
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
     "multiple_joins": "Ask the owner to check one join per step without before_group_by.",
@@ -61,7 +65,7 @@ class CheckError(ValueError):
         self.retry = {"names": [name], "limit": limit}
         self.next_call = {"names": remaining, "limit": limit} if remaining else None
         if reason:
-            action = "Next includes earlier checks. Fix before retry." if remaining else "Stop. Fix the report first."
+            action = "Next includes earlier checks." if remaining else "Stop."
             self.hint = f"{hint} No results. {action}"
             super().__init__(f"{message} {self.hint} After correction: {json.dumps(self.retry)}")
         else:
@@ -144,7 +148,8 @@ def _summary(row):
     audit = kind == "audit"
     counts = {k: result[k] for k in (_AUDIT if audit else _DIFF) if k in result}
     counts["examples"] = list(map(_trace if audit else _diff, result["examples"]))
-    scope = {"scope": row["scope"]} if "scope" in row else {}
+    label = row.get("scope") if audit else _diff_scope(result)
+    scope = {"scope": label} if label else {}
     return dict(name=name, type=kind, **scope, passed=row["passed"], result=counts)
 
 
@@ -198,6 +203,10 @@ def _execution_error(failure, limit, checks):
         failed_name = failure.name if isinstance(failure, _CheckFailure) else None
         args = next((params for name, _, params in checks if name == failed_name), {})
         hint = _audit_hint(err, reason, args)
+        grouped = reason == "group_by" or args.get("before_group_by")
+        if grouped and err._hint != "no_group" and _DIFF_HINT not in hint:
+            hint = _DIFF_HINT + " " + hint
+        hint = hint.format(diff=_DIFF_ACTION)
     else:
         hint = None
         message = "Cannot execute checks. Verify configured sources, queries and columns."
