@@ -343,10 +343,10 @@ def test_bounded_stages_and_project(tmp_path):
     ("join_type", "SELECT * FROM orders o, payments p"),
     ("join_type", "SELECT * FROM orders o CROSS JOIN payments p"),
     ("expression", "SELECT CASE WHEN id > 0 THEN id END FROM orders"),
-    ("subquery", "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM payments)"),
+    ("expression", "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM payments)"),
     ("expression", "SELECT id ^ 2, power(id, 2) FROM orders"),
     ("expression", "SELECT id || id FROM orders"),
-    ("subquery", "SELECT id FROM orders WHERE id IN (SELECT id FROM payments)"),
+    ("expression", "SELECT id FROM orders WHERE id IN (SELECT id FROM payments)"),
     ("expression", "SELECT current_date FROM orders"),
     ("expression", "SELECT power(id, 2) FROM orders"),
     ("expression", "SELECT coalesce /* comment */ (id, 0) FROM orders"),
@@ -376,9 +376,9 @@ def test_bounded_stages_and_project(tmp_path):
     ("key_projection", "WITH a AS (SELECT o.id FROM orders o) SELECT id+1 FROM a"),
     ("cte", "WITH a AS (SELECT o.id FROM orders o) SELECT id FROM orders"),
     ("source", "SELECT * FROM (SELECT id FROM orders) o"),
-    ("limit", "SELECT id FROM orders LIMIT 1"),
-    ("limit", "SELECT id FROM orders ORDER BY id LIMIT 1"),
-    ("limit", "SELECT id FROM orders ORDER BY id OFFSET 1"),
+    ("other", "SELECT id FROM orders LIMIT 1"),
+    ("other", "SELECT id FROM orders ORDER BY id LIMIT 1"),
+    ("other", "SELECT id FROM orders ORDER BY id OFFSET 1"),
     ("other", "SELECT id FROM orders ORDER BY id FETCH FIRST 1 ROW ONLY"),
     ("other", "SELECT id FROM orders QUALIFY row_number() OVER () = 1 ORDER BY id"),
     ("distinct", "SELECT DISTINCT ON (id) id FROM orders ORDER BY id"),
@@ -393,7 +393,7 @@ def test_bounded_stages_and_project(tmp_path):
     ("expression", "SELECT id FROM orders ORDER BY abs(sum(id))"),
     ("aggregate", "SELECT id FROM orders ORDER BY sum(id) + 1"),
     ("window_function", "SELECT id FROM orders ORDER BY (row_number() OVER ())"),
-    ("limit", "WITH a AS (SELECT id FROM orders ORDER BY id LIMIT 1) SELECT * FROM a"),
+    ("other", "WITH a AS (SELECT id FROM orders ORDER BY id LIMIT 1) SELECT * FROM a"),
 ])
 def test_shape_reason(tmp_path, reason, sql):
     folder = copytree(DEMO.parent, tmp_path / "audit")
@@ -455,9 +455,11 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
     (folder / "cte_report.sql").write_text("SELECT id, (SELECT 1) FROM orders")
     with pytest.raises(CheckError) as first:
         run_checks(cfg, ["after", "before"])
-    assert first.value.reason == "limit"
+    assert first.value.reason == "other"
+    assert "LIMIT/OFFSET" in first.value.hint
     assert first.value.next_call == {"names": ["after"], "limit": 3}
     with pytest.raises(CheckError) as last:
         run_checks(cfg, **first.value.next_call)
-    assert last.value.reason == "subquery"
+    assert last.value.reason == "expression"
+    assert "subquery" in last.value.hint
     assert last.value.next_call is None

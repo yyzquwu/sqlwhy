@@ -60,13 +60,11 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 
 Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. JSON includes `reason` and a fixed hint in `error`. MCP includes the same code and hint in its error text.
 
-One refusal stops the batch. If JSON includes `next` (MCP `Next:`, Python `err.next_call`), pass that object to `run_checks` to run the remaining selected checks with the same limit. This includes earlier checks because the aborted call returned no results. Another refusal shrinks the selection again. Without a next call, stop and ask the owner to correct the refused report. The existing `retry` arguments still select the failed check alone after correction. Errors without a reason retain their original retry behavior.
+A refused batch returns no results. Run `next` (MCP `Next:`, Python `err.next_call`) if present. It keeps the original limit and all other selected checks, including earlier ones. Otherwise stop. Use `retry` for the refused check after correction. Errors without a reason retain their existing retry behavior.
 
-**Compatibility with 2.1.0.** Callers matching the documented `other` for LIMIT/OFFSET or `expression` for subqueries can break. Accept the new codes below and handle unfamiliar codes as refusals. The 2.x allowance for extra fields covers `next`, but does not protect an exhaustive match on code values.
+The 2.1.0 codes remain stable. LIMIT/OFFSET still report `other` and expression subqueries report `expression`, with more specific hints. Input checks cannot verify totals, ranks or top-N membership.
 
-- `limit` covers LIMIT and OFFSET. A separate input audit before a limit, grouping or window step checks only those input rows. It cannot verify top-N membership, totals or ranks.
-- `subquery` covers IN and EXISTS subqueries and scalar subqueries encountered during expression validation. Derived table sources still report `source`.
-- `invalid_key` covers a missing, malformed, composite or unknown audit source key. The agent validates it on selection so other checks can run. A valid key lost in projection still reports `key_projection`.
+- `invalid_key` identifies missing, malformed, composite or unknown audit source keys on selection. A source key lost in projection still reports `key_projection`.
 - `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. DuckDB aggregates the parser does not recognize, such as `product`, also report `expression` unless they have a `FILTER` clause.
 - `aggregate` covers aggregates the parser recognizes and any call with `FILTER`.
 - `window_function` covers window functions and named window definitions, even when unused.
@@ -81,7 +79,7 @@ An unordered trace does not check whether other rows or SELECT expressions fail.
 
 Standalone ordered traces pay for the full report and sort on every call, even for one key. An alias, position or `ALL` can require a failing conversion on a different key. Binding errors retain DuckDB's diagnostics. If full-report execution fails, Python and the trace CLI report “The whole ordered report must run before one key can be traced. It failed. Run the report or sqlwhy audit to see the cause.” Audit and check retain DuckDB's execution diagnostics, which can include values and SQL. Agent JSON and MCP keep their count-only error contract.
 
-For nested sort expressions the first unsupported node in breadth-first traversal determines the reason. For example, `abs(sum(id))` reports `expression` at `abs`, `sum(id) + 1` reports `aggregate` at `sum`, and `sum(id) OVER ()` reports `window_function` at the window. Other computed sort keys and `COLLATE` report `expression`. `DISTINCT ON` reports `distinct`. `LIMIT` and `OFFSET` report `limit`. `FETCH` and `QUALIFY` report `other` when they are the only unsupported clause.
+For nested sort expressions the first unsupported node in breadth-first traversal determines the reason. For example, `abs(sum(id))` reports `expression` at `abs`, `sum(id) + 1` reports `aggregate` at `sum`, and `sum(id) OVER ()` reports `window_function` at the window. Other computed sort keys and `COLLATE` report `expression`. `DISTINCT ON` reports `distinct`. `LIMIT`, `OFFSET`, `FETCH` and `QUALIFY` report `other` when they are the only unsupported clause.
 
 ## Python
 

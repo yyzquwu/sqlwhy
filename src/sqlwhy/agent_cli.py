@@ -75,7 +75,8 @@ async def _serve(project):
             except CheckError as err:
                 if err.reason is None:
                     raise
-                message = f"Reason: {err.reason}. Check {json.dumps(err.retry['names'][0])}. {err.hint}"
+                retry = json.dumps(err.retry, separators=(",", ":"))
+                message = f"Reason: {err.reason}. {err.hint} Retry after correction: {retry}"
                 if err.next_call:
                     message += f" Next: {json.dumps(err.next_call, separators=(',', ':'))}"
                 raise ValueError(message) from None

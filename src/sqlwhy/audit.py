@@ -56,7 +56,7 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
 
 
 def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 5, *,
-               _agent=False) -> dict:
+               _sample_inputs=True, _key_resolver=None) -> dict:
     """Count all source-key violations and trace at most `limit` examples in key order.
 
     Use a DuckDB transaction if concurrent writes could change data between the
@@ -68,7 +68,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
 
     steps = parse_chain(sql, connection=connection)
     if steps is not None:
-        chain = _bind_chain(connection, steps, key)
+        chain = _bind_chain(connection, steps, key, _key_resolver or _key_column)
         base, key_col = chain.steps[0]
         key_type = chain.key_type
         if key_type.id not in _KEY_TYPES:
@@ -77,9 +77,8 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
                                steps[-1].statement_sql, chain.relations)
     else:
         plan = parse_query(sql, connection=connection)
-        # Check the configured column directly instead of interpreting DuckDB binder errors.
-        source_names = _columns(connection, plan.base_sql) if _agent else None
-        key_col = _key_column(plan, key, source_names)
+        source_names = _columns(connection, plan.base_sql) if _key_resolver else None
+        key_col = (_key_resolver or _key_column)(plan, key, source_names)
         key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
         if source_names is None:
             source_names = _columns(connection, plan.base_sql)
@@ -103,8 +102,8 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
 
     examples = []
     if samples:
-        prepared = (_prepare_chain_trace(connection, chain, sample_inputs=not _agent) if steps is not None
-                    else _prepare_trace(connection, plan, key_col, sample_inputs=not _agent))
+        prepared = (_prepare_chain_trace(connection, chain, sample_inputs=_sample_inputs) if steps is not None
+                    else _prepare_trace(connection, plan, key_col, sample_inputs=_sample_inputs))
         for sample in samples:
             value = sample["value"]
             trace = (_trace_chain(connection, chain, key, value, prepared) if steps is not None

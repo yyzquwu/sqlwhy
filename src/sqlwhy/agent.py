@@ -5,6 +5,7 @@ import json
 import duckdb
 
 from ._logging import suppress_sqlglot_logs
+from .engine import _key_column
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
 from .query import UnsupportedSQLShape, _PlusMacroError
@@ -19,22 +20,25 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
          "decreased_keys", "modified_keys", "changed_keys")
 
 _DIFF_HINT = " Ask the owner for a saved-output diff."
+_DETAIL_HINTS = {
+    "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
+    "subquery": "Cannot trace this subquery. Ask the owner for a saved-output diff of the final result.",
+    "plus": _PlusMacroError.message + " Ask the owner to diff saved outputs.",
+}
 _SHAPE_HINTS = {
     "distinct": "Cannot trace DISTINCT." + _DIFF_HINT,
     "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
     "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
-    "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
-    "subquery": "Ask the owner to check the subquery separately.",
     "invalid_key": "Ask the owner for one existing source key column. Composite keys are unsupported.",
-    "set_operation": "Ask the owner to check each set operation input separately.",
+    "set_operation": "Ask the owner for a saved-output diff of the final result.",
     "multiple_joins": "Ask the owner to check one join per step.",
     "join_type": "Only inner and left joins are traceable." + _DIFF_HINT,
     "join_condition": "Joins require column equalities." + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression." + _DIFF_HINT,
-    "key_projection": "Ask the owner to project the source key directly through every step.",
-    "cte": "Ask the owner to check each CTE separately.",
-    "source": "Ask the owner for a table or view as the source.",
+    "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",
+    "cte": "Cannot trace this CTE structure." + _DIFF_HINT,
+    "source": "Ask the owner for a plain table or view without a column alias list.",
     "other": "Cannot trace this query shape." + _DIFF_HINT,
 }
 
@@ -42,13 +46,13 @@ _SHAPE_HINTS = {
 class CheckError(ValueError):
     """Run next_call if present. Use retry for the failed check after correction."""
 
-    def __init__(self, message, name, limit, *, reason=None, remaining=None):
+    def __init__(self, message, name, limit, *, reason=None, hint=None, remaining=None):
         self.reason = reason
         self.retry = {"names": [name], "limit": limit}
         self.next_call = {"names": remaining, "limit": limit} if remaining else None
         if reason:
-            action = "Fix before retry." if remaining else "Stop. Fix the report first."
-            self.hint = f"{_SHAPE_HINTS[reason]} {action}"
+            action = "Next includes earlier checks. Fix before retry." if remaining else "Stop. Fix the report first."
+            self.hint = f"{hint} No results. {action}"
             super().__init__(f"{message} {self.hint} After correction: {json.dumps(self.retry)}")
         else:
             super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
@@ -157,16 +161,24 @@ def _execution_error(failure, limit, checks):
     err = failure.error if isinstance(failure, _CheckFailure) else failure
     if isinstance(err, UnsupportedSQLShape):
         message = "Unsupported audit query shape."
-        if isinstance(err, _PlusMacroError):
-            message = "Unsupported audit query shape. " + _PlusMacroError.message
         reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
+        detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
+        hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
     else:
+        hint = None
         message = "Cannot execute checks. Verify configured sources, queries and columns."
         reason = None
     if isinstance(failure, _CheckFailure) and _check_specific(err):
         remaining = [name for name, _, _ in checks if name != failure.name] if reason else None
-        return CheckError(message, failure.name, limit, reason=reason, remaining=remaining)
+        return CheckError(message, failure.name, limit, reason=reason, hint=hint, remaining=remaining)
     return ValueError(message)
+
+
+def _agent_key(plan, key, source_names):
+    try:
+        return _key_column(plan, key, source_names)
+    except ValueError as err:
+        raise UnsupportedSQLShape("Expected a single audit key.", reason="invalid_key") from err
 
 
 def _execute(checks, connect, limit):
@@ -176,7 +188,8 @@ def _execute(checks, connect, limit):
                 if not isinstance(args["key"], str) or not args["key"].strip():
                     raise UnsupportedSQLShape("Expected a single audit key.", reason="invalid_key")
                 args["sql"] = load_sql(args["sql"])
-                args["_agent"] = True
+                args["_sample_inputs"] = False
+                args["_key_resolver"] = _agent_key
             except (OSError, ValueError) as err:
                 raise _CheckFailure(name, err) from err
     report = _run_checks(checks, connect, limit)

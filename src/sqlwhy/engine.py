@@ -28,22 +28,19 @@ def _unquote(ident: str) -> str:
 def _key_column(plan: Query, key: str, source_names=None) -> str:
     match = _KEY.fullmatch(key.strip())
     if not match:
-        raise UnsupportedSQLShape("Use a source column name or a qualified source column as the key.",
-                                  reason="invalid_key")
+        raise ValueError("Use a source column name or a qualified source column as the key.")
     qualifier, col = match.groups()
     if qualifier:
         name = _unquote(qualifier).translate(_FOLD)
         alias = plan.base_alias.translate(_FOLD)
         related = {ident.translate(_FOLD) for ident in (plan.right_alias, plan.right_name) if ident}
         if name != alias and (name != plan.base_name.translate(_FOLD) or name in related):
-            raise UnsupportedSQLShape(f"The key must refer to the source table ({plan.base_alias}).",
-                                      reason="invalid_key")
+            raise ValueError(f"The key must refer to the source table ({plan.base_alias}).")
     col = _unquote(col)
     if source_names is not None and col.translate(_FOLD) not in {n.translate(_FOLD) for n in source_names}:
         available = ", ".join(_quote(n) for n in source_names[:8])
-        raise UnsupportedSQLShape(
-            f"Unknown source key {col!r} on {plan.base_sql}. Use its source name before any rename. "
-            f"Source columns include {available}.", reason="invalid_key")
+        raise ValueError(f"Unknown source key {col!r} on {plan.base_sql}. Use its source name before any rename. "
+                         f"Source columns include {available}.")
     return f"{_quote(plan.base_alias)}.{_quote(col)}"
 
 
@@ -424,7 +421,7 @@ class _BoundChain:
     ordered_sql: str | None
 
 
-def _bind_chain(connection, steps, key):
+def _bind_chain(connection, steps, key, key_column=_key_column):
     """Track an unambiguous direct key through DuckDB's bound output names."""
     statement = None
     if any(step.query.order_start is not None for step in steps):
@@ -445,7 +442,7 @@ def _bind_chain(connection, steps, key):
                 key_names = tuple(source_names[i] for i in indices)
                 key_col = f"{_quote(plan.base_alias)}.{_quote(key_names[0])}"
             else:
-                key_col = _key_column(plan, key, source_names)
+                key_col = key_column(plan, key, source_names)
                 key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
                 key_names = (key_name,)
             report = connection.execute(f"DESCRIBE {step.statement_sql}").fetchall()
