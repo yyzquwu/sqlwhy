@@ -193,8 +193,12 @@ def test_distinct_diff_commands_are_labelled(inputs, capsys):
     assert f"Only key columns:\n  {DIFF}\n" in err
 
 
-def test_missing_join_condition(inputs, capsys):
-    Path("report.sql").write_text("SELECT o.id FROM orders o JOIN orders p")
+@pytest.mark.parametrize("joins", [
+    "JOIN orders p", "JOIN orders p ON o.id = p.id JOIN orders q", 'JOIN orders p ON o.id = p.id LEFT JOIN "orders" q',
+    "JOIN orders p JOIN orders q USING (id)", "INNER JOIN orders p JOIN orders q ON o.id = q.id",
+])
+def test_missing_join_condition(inputs, capsys, joins):
+    Path("report.sql").write_text(f"SELECT o.id FROM orders o {joins}")
     err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", *inputs], capsys)
     assert "ON or USING" in err
     assert "CROSS" not in err and "sqlwhy diff" not in err
