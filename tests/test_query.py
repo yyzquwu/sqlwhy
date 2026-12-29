@@ -8,18 +8,14 @@ from sqlwhy import audit_rows
 from sqlwhy.query import UnsupportedSQLShape, parse_query
 
 
-def test_where_alias_must_bind_to_the_same_column():
-    with duckdb.connect() as con:
-        con.execute("CREATE TABLE t(id INT, k INT)")
-        con.execute("CREATE TABLE u(id INT, k INT)")
-        con.execute("CREATE TABLE v(k INT)")
-        parse_query("SELECT id AS id FROM t WHERE id > 1", connection=con)
-        parse_query("SELECT t.id AS ID FROM t LEFT JOIN u USING(id) WHERE id > 1", connection=con)
-        for body in ("u.id AS id FROM t LEFT JOIN u USING(id)",
-                     "t.id AS id FROM t JOIN u ON t.k = u.k",
-                     "id AS id, k AS ID FROM t", "+id AS id FROM t", "id AS id FROM v id"):
-            with pytest.raises(UnsupportedSQLShape, match="both a column and an alias"):
-                parse_query(f"SELECT {body} WHERE id > 1", connection=con)
+def test_where_alias_accepts_only_the_bare_column():
+    for body in ("id AS id FROM t", "(id) AS ID FROM t", "id AS id FROM t LEFT JOIN u USING (id)"):
+        parse_query(f"SELECT {body} WHERE id > 1")
+    # In a join, u.id can differ from the merged id in WHERE, even if both bind.
+    for body in ("u.id AS id FROM t LEFT JOIN u USING (id)", "t.id AS id FROM t", "id AS id, k AS ID FROM t",
+                 "k AS id, id AS id FROM t", "+id AS id FROM t", "(+(id)) AS id FROM t", "-id AS id FROM t"):
+        with pytest.raises(UnsupportedSQLShape, match="both a column and an alias"):
+            parse_query(f"SELECT {body} WHERE id > 1")
 
 
 def test_plain_select_and_trailing_comment():
@@ -38,6 +34,13 @@ def test_plain_select_and_trailing_comment():
     assert query.where_columns == ('"order ""row"."Item ID"',)
     with pytest.raises(FrozenInstanceError):
         query.base_name = "different"
+
+
+@pytest.mark.parametrize("source", ["ROWS FROM (range(2)) x", "range(2) x", "(SELECT 1) x", "(VALUES (1)) x(i)", "u"])
+def test_cross_join_sources_are_refused(source):
+    for joins in (f"CROSS JOIN {source}", f"JOIN u ON t.id = u.id CROSS JOIN {source}"):
+        with pytest.raises(UnsupportedSQLShape, match="CROSS JOIN is unsupported"):
+            parse_query(f"SELECT t.id FROM t {joins}")
 
 
 @pytest.mark.parametrize("first, step", [("SELECT id, missing FROM t", "'a'"), ("SELECT id FROM t ORDER BY 2", "ORDER")])
