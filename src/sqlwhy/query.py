@@ -177,11 +177,8 @@ def _unparen(node):
 
 
 _ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
-_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. "
-             "Compare saved outputs with diff without rewriting the report.")
-_KEEP_COLUMNS = "Keep every column needed by later joins under a unique name."
 _WHERE_ALIAS = ("A name in WHERE matches a SELECT alias. If the name is both a column and an alias, "
-                "qualify the column in WHERE. For an alias alone, expand it down to source columns.")
+                "qualify the column in WHERE.")
 
 
 def _check_on(node):
@@ -334,7 +331,7 @@ def _bind_using(connection, plan, prefix):
                                   reason="join_condition", _hint="using") from err
 
 
-def _check_where_alias(expressions, name, tokens):
+def _check_where_alias(expressions, name, tokens, joins):
     """Accept id AS id. DuckDB resolves the same bare name in SELECT and WHERE alike."""
     column = expressions[0]
     if len(expressions) == 1 and _column(column) and not column.table and column.name.translate(_FOLD) == name:
@@ -343,6 +340,8 @@ def _check_where_alias(expressions, name, tokens):
         previous = next(t for t in reversed(tokens) if t.start < start and t.token_type != TT.L_PAREN)
         if previous.token_type != TT.PLUS:
             return
+    if joins:
+        raise UnsupportedSQLShape("A name in WHERE matches a SELECT alias.", _hint="diff")
     raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
 
 
@@ -413,14 +412,10 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise UnsupportedSQLShape("JOIN needs ON or USING.", reason=join_reason, _hint="missing_condition")
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
-        split = ("Alternatively, check a separate ungrouped query with one join per CTE without --before-group-by."
-                 if before_group_by else "Alternatively, put one join per CTE.")
-        raise UnsupportedSQLShape(f"{_ON_LIMIT} {split} {_KEEP_COLUMNS}", reason="multiple_joins")
+        raise UnsupportedSQLShape("Only one JOIN with ON is supported per SELECT.", reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
-        advice = ("Diff saved totals, or check a separate ungrouped query with one join per CTE without --before-group-by."
-                  if before_group_by else "Use one join per CTE.")
-        raise UnsupportedSQLShape(f"Mixed joins can leave ambiguous USING columns. {advice}",
-                                  reason="multiple_joins", _hint="mixed")
+        raise UnsupportedSQLShape("Mixed ON and USING joins are unsupported.",
+                                  reason="multiple_joins", _hint="diff")
     parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
     for join, kind in zip(joins, kinds, strict=True):
@@ -466,7 +461,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         _scalar(where.this, "WHERE", sql)
         cols = list(where.find_all(exp.Column, bfs=False))
         for name in {c.name.translate(_FOLD) for c in cols if not c.table} & aliases.keys():
-            _check_where_alias(aliases[name], name, tokens)
+            _check_where_alias(aliases[name], name, tokens, joins)
         where_columns = tuple(dict.fromkeys(map(_render, cols)))
 
     order = stmt.args.get("order")
@@ -560,7 +555,7 @@ def _projected_keys(plan: Query, key_names, source_names, right_names, output_na
     counts = Counter(names)
     unique = tuple(i for i in matches if counts[names[i]] == 1)
     if not unique:
-        raise UnsupportedSQLShape("Audit found an ambiguous projected source key. Give a direct key projection a unique name.",
+        raise UnsupportedSQLShape("Audit found an ambiguous projected source key.",
                                   reason="key_projection")
     return unique
 

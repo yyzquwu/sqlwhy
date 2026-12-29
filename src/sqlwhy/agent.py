@@ -10,7 +10,7 @@ from .diff import _diff_scope
 from .engine import _key_columns, _parts
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
-from .query import UnsupportedSQLShape, _KEEP_COLUMNS, _PlusMacroError, parse_query
+from .query import UnsupportedSQLShape, _PlusMacroError, parse_query
 
 MAX_CHECKS = 32
 MAX_NAME = 128
@@ -29,8 +29,7 @@ _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
     "qualify": "QUALIFY refused. " + _WINDOW_HINT,
-    "where_alias": ("Column and alias? Ask the owner to qualify the column in WHERE. "
-                    "Alias only? Expand down to source columns."),
+    "where_alias": "Column and alias? Ask the owner to qualify the column in WHERE.",
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
     "eligible_group": "Ask the owner to set before_group_by = true with an existing source key. Input rows only, not totals.",
@@ -43,9 +42,8 @@ _DETAIL_HINTS = {
     "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
     "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
     "cte_table": "Ask the owner for a schema-qualified table name when a physical table shares a CTE name.",
-    "import_join": "Ask the owner to join the two imports once and to move other joins to later CTEs.",
+    "diff": _DIFF_HINT,
     "alias": "Ask the owner to choose table aliases that do not hide other CTE names.",
-    "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
     "plus": _PlusMacroError.message + " " + _DIFF_HINT,
 }
 _SHAPE_HINTS = {
@@ -59,9 +57,9 @@ _SHAPE_HINTS = {
     "join_condition": "Joins require ON column equalities or USING with shared names. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression. " + _DIFF_HINT,
-    "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",
+    "key_projection": "The source key must pass every step unchanged under a unique name. " + _DIFF_HINT,
     "cte": "Cannot trace this CTE structure. " + _DIFF_HINT,
-    "source": "Ask the owner for a plain table or view without a column alias list.",
+    "source": "Only plain tables and views without a column alias list are traceable. " + _DIFF_HINT,
     "other": "Cannot trace this query shape. " + _DIFF_HINT,
 }
 _INPUT_HINTS = {
@@ -70,7 +68,6 @@ _INPUT_HINTS = {
                 "Rows only, not ranks."),
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
-    "mixed": "Ask the owner for a separate ungrouped query with one join per CTE without before_group_by.",
 }
 
 
@@ -204,16 +201,12 @@ def run_checks(project, names=None, *, limit=3) -> dict:
 
 def _audit_hint(err, reason, args):
     detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
-    if reason == "multiple_joins" and not detail:
-        split = ("a separate ungrouped query with one join per CTE without before_group_by"
-                 if args.get("before_group_by") else "one join per CTE")
-        return f"{_SHAPE_HINTS[reason]} Alternatively, ask the owner for {split}. {_KEEP_COLUMNS}"
     hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
     if args.get("before_group_by"):
         if detail == "qualify_group":
             return "Cannot trace QUALIFY. " + _INPUT_HINTS["window_function"]
         return _INPUT_HINTS.get(detail or reason, hint)
-    if reason == "group_by" and "sql" in args:
+    if reason == "group_by" and not detail and "sql" in args:
         # Check the whole shape, including CTEs and joins, without executing the report.
         try:
             plan = parse_query(args["sql"], before_group_by=True)
@@ -236,8 +229,9 @@ def _execution_error(failure, limit, checks):
         failed_name = failure.name if isinstance(failure, _CheckFailure) else None
         args = next((params for name, _, params in checks if name == failed_name), {})
         hint = _audit_hint(err, reason, args)
-        grouped = reason == "group_by" or args.get("before_group_by")
-        if grouped and err._hint not in ("no_group", "missing_condition") and _DIFF_HINT not in hint:
+        # A wrong key, flag or join needs a correction, not a comparison.
+        wrong_input = reason == "invalid_key" or err._hint in ("no_group", "missing_condition", "using", "using_syntax")
+        if not wrong_input and _DIFF_HINT not in hint:
             hint = _DIFF_HINT + " " + hint
         hint = hint.format(diff=_DIFF_ACTION)
     else:

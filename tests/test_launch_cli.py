@@ -3,6 +3,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from sqlwhy.agent import CheckError, run_checks
 from sqlwhy.cli import main
 
 ISSUE = "https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml"
@@ -208,5 +209,70 @@ def test_grouped_mixed_join_recovery(inputs, capsys):
     Path("report.sql").write_text("SELECT id FROM orders o JOIN orders p USING(id) "
                                   "JOIN orders q ON o.id=q.id GROUP BY id")
     err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", "--before-group-by", *inputs], capsys)
-    assert "separate ungrouped query with one join per CTE" in err
-    assert "separate ungrouped query" in err
+    assert "Mixed ON and USING" in err and "one join per CTE" not in err
+    assert "compare saved outputs with diff" in err
+
+
+@pytest.mark.parametrize("sql, reason", [
+    ("SELECT a.id AS k, r.id AS id FROM a LEFT JOIN r USING(id) WHERE id IS NULL", "other"),
+    ("WITH p AS (SELECT id FROM a), q AS (SELECT id FROM r), "
+     "j AS (SELECT p.id FROM p JOIN main.q USING(id)) SELECT * FROM j", "cte"),
+    ("WITH p AS (SELECT id FROM a), q AS (SELECT x FROM r), "
+     "j AS (SELECT p.id FROM p JOIN bridge USING(id) JOIN q USING(x)) SELECT * FROM j", "multiple_joins"),
+    ("SELECT id, COALESCE(x, 0) AS m FROM a WHERE m > 0", "other"),
+    ("SELECT id FROM a t(x, id) WHERE id > 0", "source"),
+    ("WITH p AS (SELECT a.id, r.id FROM a LEFT JOIN r ON a.id = r.id) SELECT id FROM p WHERE id > 0", "key_projection"),
+])
+def test_diff_without_changing_report(tmp_path, monkeypatch, capsys, sql, reason):
+    monkeypatch.chdir(tmp_path)
+    with duckdb.connect("data.duckdb") as con:
+        con.execute("""
+            CREATE TABLE a AS SELECT * FROM (VALUES (1, NULL), (2, 3)) t(id, x);
+            CREATE TABLE r AS SELECT 2 AS id, 3 AS x;
+            CREATE TABLE q AS SELECT 1 AS id;
+            CREATE TABLE bridge AS SELECT 1 AS id, 3 AS x;
+        """)
+        con.execute(sql).fetchall()
+    Path("sqlwhy.toml").write_text(
+        'version=1\ndatabase="data.duckdb"\n[[checks]]\nname="Report grain"\ntype="audit"\n'
+        'sql="report.sql"\nkey="id"\nexpect_rows=1\n'
+    )
+    Path("report.sql").write_text(sql)
+    err = cli_error(["check", "sqlwhy.toml"], capsys)
+    with pytest.raises(CheckError) as failure:
+        run_checks("sqlwhy.toml", ["Report grain"])
+    assert failure.value.reason == reason
+    assert "compare saved outputs with diff" in err
+    assert "Ask the owner for a saved-output diff" in failure.value.hint
+    if "JOIN" in sql:
+        assert "qualify the column" not in err + failure.value.hint
+    for unsafe in ("unqualified names", "join the two", "move", "expand", "one join per CTE",
+                   "give a direct key", "ask the owner for a direct", "ask the owner for a plain"):
+        assert unsafe.lower() not in (err + failure.value.hint).lower()
+
+
+@pytest.mark.parametrize("sql, flags, advice", [
+    ("SELECT id FROM orders JOIN orders p USING (missing)", [], "USING names"),
+    ("SELECT id FROM orders JOIN orders p USING ()", [], "USING (k)"),
+    ("SELECT id FROM orders", ["--before-group-by"], "GROUP BY"),
+])
+def test_wrong_input_gets_only_a_correction(inputs, capsys, sql, flags, advice):
+    Path("report.sql").write_text(sql)
+    err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", *flags, *inputs], capsys)
+    assert advice in err and "diff" not in err
+
+
+def test_unknown_key_correction(inputs, capsys):
+    Path("report.sql").write_text("WITH t AS (SELECT id FROM orders) SELECT * FROM t")
+    err = cli_error(["audit", "report.sql", "--key", "typo", "--expect-rows", "1", *inputs], capsys)
+    assert "source name before any rename" in err and "diff" not in err
+
+
+def test_group_input_tip(inputs):
+    Path("report.sql").write_text("SELECT id, count(*) FROM orders GROUP BY id")
+    with pytest.raises(CheckError) as failure:
+        run_checks("sqlwhy.toml", ["Report grain"])
+    assert "before_group_by = true" in failure.value.hint
+    with Path("sqlwhy.toml").open("a") as cfg:
+        cfg.write("before_group_by = true\n")
+    assert run_checks("sqlwhy.toml", ["Report grain"])["failed_checks"] == 0

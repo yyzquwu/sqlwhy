@@ -415,11 +415,11 @@ def test_shape_reason(tmp_path, reason, sql):
 
 @pytest.mark.parametrize("sql, reason, advice", [
     ("SELECT o.id FROM orders o JOIN payments p ON o.id=p.id JOIN payments q ON o.id=q.id",
-     "multiple_joins", ("ON join per SELECT", "saved-output diff", "one join per CTE", "needed by later joins")),
+     "multiple_joins", ("ON join per SELECT", "saved-output diff")),
     ("SELECT o.id FROM orders o, payments p, payments q",
      "multiple_joins", ("Only inner and left joins", "saved-output diff")),
     ("SELECT id + 1 AS id FROM orders WHERE id > 1", "other", ("qualify the column in WHERE",)),
-    ("SELECT id + 1 AS x, x + 1 AS y FROM orders WHERE y > 2", "other", ("down to source columns",)),
+    ("SELECT id + 1 AS x, x + 1 AS y FROM orders WHERE y > 2", "other", ("saved-output diff",)),
     ("SELECT p.id AS id, count(*) FROM orders o LEFT JOIN payments p USING(id) WHERE id > 1 GROUP BY p.id",
      "group_by", ("separate query before GROUP BY",)),
     ("SELECT id FROM orders QUALIFY row_number() OVER () = 1", "other", ("before window functions", "not ranks")),
@@ -454,11 +454,7 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
         run_checks(cfg, ["after"])
     assert failure.value.reason == "join_condition"
     assert "USING" in failure.value.hint
-    assert 'value = "MEASURE"' in failure.value.hint
-    assert "full group key in both outputs" in failure.value.hint
-    assert "one check each" in failure.value.hint
-    assert "misses changed totals" in failure.value.hint
-    assert "Fix the report" not in failure.value.hint
+    assert "diff" not in failure.value.hint
     sql.write_text("SELECT count(DISTINCT o.id) FROM orders o RIGHT JOIN payments p ON o.id=p.id GROUP BY o.id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
@@ -653,13 +649,8 @@ def test_grouped_key_and_mixed_join_guidance(tmp_path):
     sql.write_text("SELECT id FROM orders o JOIN payments p USING(id) JOIN payments q ON o.id=q.id GROUP BY id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert "separate ungrouped query with one join per CTE" in failure.value.hint
+    assert "one join per CTE" not in failure.value.hint
     assert "saved-output diff" in failure.value.hint
-    # The advice works: the same joins without grouping, one per CTE.
-    cfg.write_text(cfg.read_text().replace("o.unknown", "o.id").replace("before_group_by = true", ""))
-    sql.write_text("WITH p AS (SELECT o.id FROM orders o LEFT JOIN payments p USING(id)) "
-                   "SELECT p.id FROM p LEFT JOIN payments q ON p.id=q.id")
-    assert run_checks(cfg, ["after"])["checks"][0]["type"] == "audit"
 
 
 def test_examples_only_retry_preserves_other_checks(tmp_path):

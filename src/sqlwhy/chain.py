@@ -92,12 +92,12 @@ def _plan(sql, spans, names, connection):
         base = q.base_name.translate(_FOLD)
         if imports and index == 2:
             if len(q.joins) > 1:
-                raise UnsupportedSQLShape(f"{label}: Join the two imports once. Move extra joins to later CTEs.",
-                                          reason="multiple_joins", _hint="import_join")
+                raise UnsupportedSQLShape(f"{label}: Multiple joins at the import step are unsupported.",
+                                          reason="multiple_joins", _hint="diff")
             right = q.right_name.translate(_FOLD) if q.joins else None
             if q.base_qualified or q.right_qualified or {base, right} != imports.keys():
-                raise UnsupportedSQLShape(f"{label}: Join the two import CTEs once using their unqualified names.",
-                                          reason="cte")
+                raise UnsupportedSQLShape(f"{label}: Unsupported relation at the import join.",
+                                          reason="cte", _hint="diff")
             _check_alias(step, q.base_alias, base, names)
             _check_alias(step, q.right_alias, right, names)
             # Bind both imports in declaration order, tracing only the left input.

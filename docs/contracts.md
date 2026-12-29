@@ -71,11 +71,17 @@ Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite ke
 
 Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. Include the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total or other column that matters, one check each. Omit it if the outputs hold nothing besides the key. A key-only diff counts rows per key and misses changed totals. If a key has several rows, add a column such as `lot` to the key to identify each row and catch values swapped between rows. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
+## SELECT lists
+
+**New since 2.4.0:** Ordinary SELECT lists accept bare `COALESCE` with supported scalar arguments. A quoted call can be a macro and stays unsupported. Audits and CTE traces still require a directly projected source key.
+
+`SELECT id AS id` works with `WHERE id > 1`, but an alias of a qualified or computed column cannot be referenced by its unqualified name in `WHERE`.
+
 ## Join rules
 
 Ordinary chains may begin with two independent single-table projections (including `*`) without filters, joins or ordering, then a third CTE joining them once with ON or USING. In either declaration order the left import supplies the source key and source stage, and the join stage identifies the right import in `lookup_cte`. Only unqualified table names can reference CTEs, so qualify a physical table that shares its import name (for example, `orders AS (SELECT * FROM main.orders)`). A table alias must not hide another CTE.
 
-Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. To mix ON and USING, split the joins into linear CTEs and give duplicate names unique aliases. For NATURAL joins, list the shared columns explicitly in USING.
+Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. Mixed ON and USING joins are unsupported. For NATURAL joins, list the shared columns explicitly in USING.
 
 DuckDB compares all listed columns for equality. NULL never matches NULL. The merged column keeps the left value, type and spelling, including on unmatched LEFT rows. `*` shows each merged column at its first visible position. When a virtual left `rowid` joins a stored right `rowid`, the right column supplies that position. Qualified stars include all columns on that side. Use the left key or merged name for an audit. A qualified right column can appear in the report but cannot identify the source row. The same join rules apply to GROUP BY input audits within their existing SELECT and grouping limits.
 
@@ -130,8 +136,6 @@ The 2.1.0 codes remain stable. When a newly supported feature exposes another re
 ## Report ordering
 
 Ordinary audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. In `ORDER BY`, unary plus (including `+1` and `+id`) is unsupported. Elsewhere, `SELECT +id` still works for numeric keys. If any catalog on the connection contains a scalar macro named `+`, audit and trace reject both unary and binary `+` operators in the report with reason `expression`, even outside the active search path. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
-
-**New since 2.4.0:** Ordinary SELECT lists accept bare `COALESCE` with supported scalar arguments. A quoted call can be a macro and stays unsupported. Audits and CTE traces still require a directly projected source key.
 
 An unordered trace does not check whether other rows or SELECT expressions fail.
 

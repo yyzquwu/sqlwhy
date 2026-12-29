@@ -78,7 +78,7 @@ def test_right_key_and_ambiguous_projection(db):
 @pytest.mark.parametrize("clause, reason", [
     ("JOIN payments USING (amount)", "left side"),
     ("JOIN payments USING (channel)", "right side"),
-    ('JOIN payments p ON o.region=p.region JOIN receipts USING ("Order ID")', "one join per CTE"),
+    ('JOIN payments p ON o.region=p.region JOIN receipts USING ("Order ID")', "Mixed ON and USING"),
     ("NATURAL JOIN payments", "NATURAL"),
 ])
 def test_invalid_join(db, clause, reason):
