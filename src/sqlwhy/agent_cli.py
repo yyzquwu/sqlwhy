@@ -16,9 +16,10 @@ _TOOLS = {
         {}, [], {"checks": _CHECKS},
     ),
     "run_checks": (
-        "Omit names for all checks. Inspect failed_checks and scope. No row IDs or values. "
-        "matched_pairs counts pairs, a left join keeps unmatched rows, an inner join drops them. "
-        "Set limit to 0 for counts only. On refusal run next if provided. Retry only after correction.",
+        "Omit names for all. Inspect failed_checks. A pass covers only the stated scope. "
+        "matched_pairs counts pairs. At the join stage, a left join keeps unmatched left rows. "
+        "An inner join drops them. No IDs or values. limit=0 for counts only. "
+        "Run next if given. Retry only after correction.",
         {"names": {"type": "array", "minItems": 1, "maxItems": MAX_CHECKS, "uniqueItems": True,
                    "items": {"type": "string", "minLength": 1, "maxLength": MAX_NAME}},
          "limit": {"type": "integer", "minimum": 0, "maximum": MAX_LIMIT, "default": 3}},

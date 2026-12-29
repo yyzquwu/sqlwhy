@@ -418,15 +418,17 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
     sql.write_text("SELECT count(DISTINCT id) FROM orders o JOIN payments USING (id) GROUP BY id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert failure.value.reason == "aggregate"
+    assert failure.value.reason == "join_condition"
     assert "USING" in failure.value.hint
     assert 'value = "MEASURE"' in failure.value.hint
+    assert "full group key in both outputs" in failure.value.hint
+    assert "one check per column" in failure.value.hint
     assert "misses changed totals" in failure.value.hint
     assert "Fix the report" not in failure.value.hint
     sql.write_text("SELECT count(DISTINCT o.id) FROM orders o RIGHT JOIN payments p ON o.id=p.id GROUP BY o.id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert failure.value.reason == "aggregate"
+    assert failure.value.reason == "join_type"
     assert "Only inner and left joins" in failure.value.hint
 
 
@@ -499,6 +501,8 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
 
 
 @pytest.mark.parametrize("query,reason,hint", [
+    ("distinct id from orders", "distinct", "DISTINCT"),
+    ("id from orders limit 1", "other", "LIMIT/OFFSET"),
     ("id from orders group by id limit 1", "other", "LIMIT/OFFSET"),
     ("id from orders group by id offset 1", "other", "LIMIT/OFFSET"),
     ("id from orders group by id order by id", "other", "query shape"),
@@ -527,7 +531,11 @@ def test_group_input_refusal(tmp_path, query, reason, hint):
     assert failure.value.reason == reason
     assert hint in failure.value.hint
     assert "before_group_by = true" not in failure.value.hint
-    if hint in ("separate", "ranks", "LIMIT/OFFSET", "aggregates"):
+    if hint in ("DISTINCT", "LIMIT/OFFSET"):
+        assert "saved-output diff" in failure.value.hint
+        assert "No measures? Compare keys only." in failure.value.hint
+        assert "omit before_group_by" not in failure.value.hint
+    if hint in ("separate", "ranks", "aggregates"):
         assert "without before_group_by" in failure.value.hint
 
 

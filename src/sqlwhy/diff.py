@@ -40,7 +40,9 @@ def _display(col, kind):
 def diff_rows(connection, before: str, after: str, key: Key, *, after_key=None, value=None, limit=5) -> dict:
     """Compare saved outputs with value="MEASURE" for grouped totals.
 
-    Pass a list or tuple for a multi-column key.
+    Include the full group key in both outputs (list or tuple for multiple columns).
+    Replace MEASURE with each total that matters, one check per column.
+    Omit value for outputs without measures.
     A key-only diff counts rows per key and misses changed totals.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:

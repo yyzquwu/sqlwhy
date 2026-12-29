@@ -82,7 +82,7 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.3.0' sqlwhy-agent --project /absolute/p
 - A refused batch returns no results. If present, the value of `next` (MCP `Next:`) is the whole argument object for `run_checks`. Otherwise stop. Use `retry` after correcting the refused check.
 - Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. Use `err.next_call` if present. After fixing the refused check, retry with `run_checks(project, **err.retry)`.
 
-If you add a second check that uses `DISTINCT`, `run_checks` with `{}` refuses the batch and returns this `next` value to rerun `orders`:
+If you add a second check that uses `SELECT DISTINCT`, `run_checks` with `{}` refuses the batch and returns this `next` value to rerun `orders`:
 
 ```json
 {"names":["orders"],"limit":3}
@@ -108,7 +108,7 @@ sqlwhy audit report.sql --db warehouse.duckdb --key o.id --expect-rows 1
 
 For an ordinary audit, choose a key from the leftmost table and carry it through each SELECT under a unique output name. A direct rename like `o.id AS order_id` works. The expectation applies **per distinct source key**. Three source rows with the same ID that all survive count as three. All NULL keys form one group. A missing output key counts as zero. An empty source has no keys to check.
 
-**Not in 2.3.0 yet.** That version silently keeps only the last repeated flag. For stock kept per SKU and site, use `--key sku --key site` or trace one pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python, with a matching list of trace values. Each column must come from the leftmost table. NULL matches NULL in its own position. Diffs accept the same syntax with one `--after-key` per column if renamed. Add `--value MEASURE` for grouped totals.
+**Not in 2.3.0 yet.** That version silently keeps only the last repeated flag. For stock kept per SKU and site, use `--key sku --key site` or trace one pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python, with a matching list of trace values. Each column must come from the leftmost table. NULL matches NULL in its own position. Diffs accept the same syntax with one `--after-key` per column if renamed. For totals, [compare each measure](#compare-two-report-outputs).
 
 I use this check when the report has a clear rule for every key. If unpaid orders are supposed to disappear, a one-row expectation for every order would flag legitimate exclusions.
 
@@ -144,14 +144,16 @@ The second command passes. Substitute `examples/payments_fanout.csv` for the pay
 
 ## Compare two report outputs
 
-Export both reports from the same data snapshot. For grouped totals use `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. A key-only diff counts rows per key and misses changed totals. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
+Export both reports from the same data snapshot. Include the full group key in both outputs, even if you need to add columns to the SELECT list. For example, save `SELECT id, sum(v) AS total FROM a GROUP BY id` and compare by `id`. Using the total as the key can hide totals swapped between groups.
+
+For grouped totals use `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Replace `MEASURE` with each total that matters, one check per column. A key-only diff counts rows per key and misses changed totals. For outputs without measures such as `SELECT DISTINCT id`, compare by `id` alone. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
 
 ```sh
 sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key order_id --value MEASURE
 sqlwhy diff previous_discounts current_discounts --db warehouse.duckdb --key code --value discount_amount
 ```
 
-**Not in 2.3.0 yet.** When a key-only diff passes, the text output and the agent’s `scope` field say that values were not compared.
+**Unreleased.** When a key-only diff passes, the text output and the agent’s `scope` field say that values were not compared.
 
 Row order is ignored. Use `--after-key` if the candidate renamed the key. Corresponding columns must have matching supported DuckDB types. Text comparisons use exact UTF-8 bytes.
 

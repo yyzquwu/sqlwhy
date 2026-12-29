@@ -35,6 +35,7 @@ def test_input_counts_and_stages(db):
     "select id from a", "select g from a group by all", "select g from a group by rollup(g)",
     "select g from a group by cube(g)", "select g from a group by grouping sets ((g),())",
     "select g from a group by g having count(*)>1", "select count(distinct id+1) from a group by g",
+    "select count(distinct +id) from a group by g",
     "select count(distinct (id,g)) from a group by g", "select sum(distinct id) from a group by g",
     "select count(distinct id) filter(where g=10) from a group by g",
     "select sum(id) filter(where id>0) from a group by g",

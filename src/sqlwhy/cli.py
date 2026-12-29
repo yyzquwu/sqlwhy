@@ -17,8 +17,9 @@ from .files import load_sql, open_db, open_tables
 from .project import check_project
 from .query import UnsupportedSQLShape
 
-_DIFF_GUIDE = ("Repeat --key for each output key column, e.g. --key sku --key site. "
-               "A key-only diff counts rows per key and misses changed totals.")
+_DIFF_GUIDE = ("Include the full group key in both outputs. Repeat --key per key column. "
+               "Replace MEASURE with each total that matters, one check per column. "
+               "No measures? Omit --value. A key-only diff counts rows per key and misses changed totals.")
 STATUSES = ("present", "removed", "source_absent")
 
 
@@ -259,9 +260,13 @@ def _show_diff(result):
 def _cli_error(parser, err):
     msg = str(err)
     if isinstance(err, UnsupportedSQLShape):
-        msg += ("\n\nIf your query runs in DuckDB, save the two outputs as tables or views and compare them.\n"
-                "  sqlwhy diff BEFORE AFTER --db ... --key ... --value MEASURE\n"
-                f"{_DIFF_GUIDE}\n"
+        command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
+        if err.reason == "distinct":
+            command += "\nFor totals add --value MEASURE."
+        else:
+            command += " --value MEASURE"
+        msg += ("\n\nSave both outputs as tables or views. "
+                f"{_DIFF_GUIDE}\n{command}\n"
                 "Report an unsupported SQL shape at "
                 "https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml")
     parser.error(msg)

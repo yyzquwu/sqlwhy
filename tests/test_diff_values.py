@@ -85,3 +85,12 @@ def test_pass_scope_in_text_and_agent(tmp_path, capsys, compare):
         assert "scope" not in check
     else:
         assert warning in check["scope"]
+
+
+def test_value_can_be_baseline_key_when_candidate_key_was_renamed():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE old AS SELECT 1 id")
+        con.execute("CREATE TABLE new AS SELECT 1 original_id, 2 id")
+        assert diff_rows(con, "old", "new", "id", after_key="original_id")["changed_keys"] == 0
+        result = diff_rows(con, "old", "new", "id", after_key="original_id", value="id")
+        assert result["modified_keys"] == 1

@@ -40,7 +40,7 @@ class AgentCliTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertIn("owner", hint)
                 self.assertLessEqual(len(hint), 110)
-                scope = {"group_by": "totals", "window_function": "ranks", "limit": "top-N membership"}
+                scope = {"group_by": "totals", "window_function": "ranks"}
                 if reason in scope:
                     self.assertIn("separate query before", hint)
                     self.assertIn("not " + scope[reason], hint)
@@ -123,8 +123,9 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual([t["name"] for t in tools], ["list_checks", TOOL])
         description = tools[-1]["description"]
         self.assertLessEqual(len(description), 307)
-        self.assertIn("matched_pairs counts pairs, a left join keeps unmatched rows, an inner join drops them.",
-                      description)
+        self.assertIn("A pass covers only the stated scope.", description)
+        self.assertIn("matched_pairs counts pairs.", description)
+        self.assertIn("At the join stage, a left join keeps unmatched left rows. An inner join drops them.", description)
         self.assertFalse(tools[-1]["inputSchema"]["additionalProperties"])
         call = [*self.scope, "--call", TOOL]
         run = cli(*call, data=json.dumps(ARGS).encode())

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Literal
 
 import duckdb
@@ -185,7 +186,8 @@ def _group_boundary(stmt, tokens, sql):
         if not _column(col):
             _scalar(col, "GROUP BY", sql)
             raise UnsupportedSQLShape("Input audits require GROUP BY on columns.", reason="expression")
-    distinct_count = False
+    if any(a.token_type == TT.DISTINCT and b.token_type == TT.PLUS for a, b in pairwise(tokens)):
+        raise UnsupportedSQLShape("DISTINCT requires a plain column without unary plus.", reason="expression")
     for projection in stmt.expressions:
         expr = projection.unalias()
         if _column(expr):
@@ -199,14 +201,13 @@ def _group_boundary(stmt, tokens, sql):
                 distinct = expr.this
                 if (not _extra(distinct, {"expressions"}) and len(distinct.expressions) == 1
                         and _column(distinct.expressions[0])):
-                    distinct_count = True
                     continue
         _scalar(expr, "SELECT", sql)
         raise UnsupportedSQLShape("Input audits require columns or simple aggregates.", reason="expression")
     boundaries = [i for i, token in enumerate(tokens) if token.token_type == TT.GROUP_BY]
     if len(boundaries) != 1 or any(t.token_type == TT.PLUS for t in tokens[boundaries[0]:]):
         raise UnsupportedSQLShape("Expected one GROUP BY boundary.", reason="group_by", _hint="group_inputs")
-    return boundaries[0], distinct_count
+    return boundaries[0]
 
 
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
@@ -243,22 +244,10 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         hint = "limit" if limited else None
-        if before_group_by and not stmt.args.get("group"):
+        if before_group_by and not stmt.args.get("group") and not limited and extra != "DISTINCT":
             hint = "no_group"
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason, _hint=hint)
-    group_start, distinct_count = _group_boundary(stmt, tokens, sql) if before_group_by else (None, False)
-    try:
-        return _parse_inputs(stmt, tokens, sql, connection, prefix, group_start)
-    except UnsupportedSQLShape as err:
-        # Older agents saw "aggregate" first. Keep that reason while explaining the remaining obstacle.
-        if distinct_count:
-            err._hint = err._hint or err.reason
-            err.reason = "aggregate"
-        raise
-
-
-def _parse_inputs(stmt, tokens, sql, connection, prefix, group_start):
-    before_group_by = group_start is not None
+    group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
         raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")

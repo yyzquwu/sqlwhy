@@ -22,14 +22,15 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
          "decreased_keys", "modified_keys", "changed_keys")
 
 _DIFF_HINT = "Ask the owner for {diff}."
-_DIFF_ACTION = ('a saved-output diff with value = "MEASURE" in TOML. '
-                'For multiple output key columns, set key to an array. '
+_DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs (TOML array for multiple columns). '
+                'No measures? Compare keys only. In value = "MEASURE", '
+                'replace MEASURE with each relevant total, one check per column. '
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
     "eligible_group": "Ask the owner to set before_group_by = true to check rows before GROUP BY, not totals.",
-    "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
+    "limit": "Cannot trace LIMIT/OFFSET. " + _DIFF_HINT,
     "subquery": "Cannot trace this subquery. " + _DIFF_HINT,
     "plus": _PlusMacroError.message + " " + _DIFF_HINT,
 }
@@ -50,7 +51,6 @@ _SHAPE_HINTS = {
     "other": "Cannot trace this query shape. " + _DIFF_HINT,
 }
 _INPUT_HINTS = {
-    "limit": "Ask the owner for rows before GROUP BY without before_group_by. LIMIT/OFFSET top-N membership is unchecked.",
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
     "multiple_joins": "Ask the owner to check one join per step without before_group_by.",
@@ -181,7 +181,7 @@ def run_checks(project, names=None, *, limit=3) -> dict:
 
 def _audit_hint(err, reason, args):
     detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
-    hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS.get(detail, _SHAPE_HINTS[reason]))
+    hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
     if args.get("before_group_by"):
         return _INPUT_HINTS.get(detail or reason, hint)
     if reason == "group_by" and "sql" in args:
