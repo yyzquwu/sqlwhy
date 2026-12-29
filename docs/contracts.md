@@ -36,7 +36,7 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 | --- | --- | --- |
 | `sqlwhy report.sql --trace KEY=VALUE …` | An explicit status or row-count expectation fails | One key through its source, joins and filters |
 | `sqlwhy audit report.sql --key COLUMN --expect-rows N …` | Any distinct source key produces a different count | Total violations plus bounded traces |
-| `sqlwhy diff BEFORE AFTER --key COLUMN …` | A key's multiplicity changes, or its compared values change when `--value` is set | Complete per-category counts plus bounded example keys |
+| `sqlwhy diff BEFORE AFTER --key COLUMN --value MEASURE …` | A key's multiplicity changes, or its compared values change when `--value` is set | Complete per-category counts plus bounded example keys |
 | `sqlwhy check project.toml` | Any named check fails | All completed checks in file order |
 
 Exit 0 means completion with the supplied expectations met. Exit 2 means the command could not complete. For CLI JSON on completed runs, read stdout regardless of exit 0 or 1. On an input or execution error, read stderr. For a suite execution error, the CLI reports the failing check and emits no partial JSON report. Standalone traces can write expectation diagnostics to stderr on exit 1. `--limit 0` preserves totals and suppresses examples for audit, diff and check.
@@ -58,7 +58,7 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 | `audit` | `sql`, `key`, `expect_rows` | `before_group_by` (boolean, default false) |
 | `diff` | `before`, `after`, `key` | `after_key`, `value` |
 
-An audit's key refers to the leftmost source column before any rename. A diff's key names a column of each saved output; use `after_key` for a renamed candidate column. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. A diff checks multiplicities and optionally one column's values. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
+An audit's key refers to the leftmost source column before any rename. A diff's key names a column of each saved output; use `after_key` for a renamed candidate column. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. A key-only diff counts rows per key and misses changed totals. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
 ## Optional GROUP BY input audit
 
@@ -77,8 +77,8 @@ The agent runs only the scope configured by the owner.
 
 Use a single SELECT with a final GROUP BY on column names and the usual
 source, join and filter restrictions. Project columns, simple SUM, AVG, MIN,
-MAX or COUNT of a column, or COUNT(*). The source key may be absent from
-the projection. CTEs, HAVING, GROUP BY ALL, grouping extensions, DISTINCT,
+MAX or COUNT of a column, COUNT(*) or COUNT(DISTINCT column). The source key may be absent from
+the projection. CTEs, HAVING, GROUP BY ALL, grouping extensions, SELECT DISTINCT,
 FILTER, windows, ordering and limits are refused in this mode.
 
 ## Machine-readable results
@@ -89,7 +89,7 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 - An ordinary audit includes `source_rows`, `source_keys`, `report_rows`, `expected_rows`, `key`, `violation_count`, and `examples`. NULL source keys form one group.
 - An explicit input audit uses `input_rows` in place of `report_rows`. Example `output_rows` and `expected_rows` refer to the input of GROUP BY. The scope label appears on the standalone result or on the suite and agent check beside `passed`, and in agent discovery.
 - A diff includes `before_rows`, `after_rows`, `added_keys`, `removed_keys`, `increased_keys`, `decreased_keys`, `changed_keys` and `examples`. The four categories are disjoint. With `value`, `modified_keys` is a fifth category for equal key counts but different value multiplicities. Examples include key and row counts. Value examples show one decreased and one increased value where present, each with both frequencies. A null witness means no such value; a witness whose `value` is null describes SQL NULL. Text comparisons use exact UTF-8 bytes. Compatible numeric comparisons use DuckDB equality for the same type on both sides.
-- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. Source values can appear in text and JSON examples.
+- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. A passing key-only diff includes a `scope` warning in agent replies and text summaries. Source values can appear in text and JSON examples.
 
 ## Agent errors
 
@@ -132,4 +132,4 @@ The source distribution provides two offline adoption examples beyond the trace 
 
 The public imports are `trace_row(connection, sql, key, value)`, `audit_rows(connection, sql, key, expected_rows, limit=5, *, before_group_by=False)`, `diff_rows(connection, before, after, key, *, after_key=None, value=None, limit=5)` and `check_project(path, *, limit=5)`. They return dictionaries. Callers of the first three own their DuckDB connection and transaction. Start a read-only transaction before obtaining counts and examples to guard against concurrent changes to data, macros and other definitions. The CLI and `check_project` handle the transaction for you.
 
-Breaking changes to these contracts require a new major version. The supported SQL shapes and exhibited limitations are documented in the [README](../README.md#scope). A full-output diff runs on already-built tables or views, including outputs from SQL beyond the trace parser's scope.
+Breaking changes to these contracts require a new major version. The supported SQL shapes and exhibited limitations are documented in the [README](../README.md#scope). For grouped tables or views, use `diff_rows(connection, before, after, key, value="MEASURE")`. A key-only diff counts rows per key and misses changed totals.

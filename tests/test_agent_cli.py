@@ -121,6 +121,10 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual((schema.returncode, schema.stderr), (0, b""))
         tools = json.loads(schema.stdout)["tools"]
         self.assertEqual([t["name"] for t in tools], ["list_checks", TOOL])
+        description = tools[-1]["description"]
+        self.assertLessEqual(len(description), 307)
+        self.assertIn("matched_pairs counts pairs, a left join keeps unmatched rows, an inner join drops them.",
+                      description)
         self.assertFalse(tools[-1]["inputSchema"]["additionalProperties"])
         call = [*self.scope, "--call", TOOL]
         run = cli(*call, data=json.dumps(ARGS).encode())
@@ -193,6 +197,8 @@ class AgentCliTests(unittest.TestCase):
                 message = shape.content[0].text
                 self.assertIn("Reason: expression.", message)
                 self.assertIn("saved-output diff", message)
+                self.assertIn('value = "MEASURE"', message)
+                self.assertIn("misses changed totals", message)
                 self.assertIn("No results. Next includes earlier checks.", message)
                 retry = message.split("Retry after correction: ")[1].split(" Next:")[0]
                 self.assertEqual(json.loads(retry), {"names": ["after"], "limit": 3})

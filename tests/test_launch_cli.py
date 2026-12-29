@@ -97,6 +97,8 @@ def test_unsupported_cte_names_clause_and_suggests_diff(cmd, inputs, capsys):
     context = "Check 'Report grain': " if cmd == "check" else ""
     assert f"{context}CTE 'grouped': SELECT GROUP clauses are unsupported" in err
     assert "tables or views" in err and DIFF in err and ISSUE in err
+    assert DIFF + " --value MEASURE" in err
+    assert "counts rows per key and misses changed totals" in err
 
 
 @pytest.mark.parametrize(

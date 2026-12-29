@@ -57,3 +57,31 @@ def test_shopify_discount_changes_while_row_count_stays_flat(tmp_path):
         assert (ex['key'], ex['decreased_value']['value'], ex['increased_value']['value']) == ('save5', 10, 5)
         with pytest.raises(ValueError, match='Unknown value'):
             diff_rows(con, 'old', 'new', 'code', value='absent')
+
+
+@pytest.mark.parametrize("compare", [False, True])
+def test_pass_scope_in_text_and_agent(tmp_path, capsys, compare):
+    from sqlwhy.agent import run_checks
+    from sqlwhy.cli import main
+
+    db = tmp_path / "data.db"
+    with duckdb.connect(str(db)) as con:
+        con.execute("CREATE TABLE old AS SELECT 1 id, 160 amt")
+        con.execute("CREATE TABLE new AS SELECT 1 id, 260 amt")
+    candidate = "old" if compare else "new"
+    cfg = tmp_path / "suite.toml"
+    cfg.write_text('version=1\ndatabase="data.db"\n[[checks]]\nname="sales"\ntype="diff"\n'
+                   f'before="old"\nafter="{candidate}"\nkey="id"\n' + ('value="amt"\n' if compare else ''))
+    args = ["diff", "old", candidate, "--db", str(db), "--key", "id"]
+    if compare:
+        args += ["--value", "amt"]
+    warning = "Values were not compared."
+    for cmd in (args, ["check", str(cfg)], ["check", str(cfg), "--markdown"]):
+        assert main(cmd) == 0
+        assert (warning in capsys.readouterr().out) == (not compare)
+    check, = run_checks(cfg)["checks"]
+    assert check["passed"] and check["result"]["changed_keys"] == 0
+    if compare:
+        assert "scope" not in check
+    else:
+        assert warning in check["scope"]

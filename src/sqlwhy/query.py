@@ -185,6 +185,7 @@ def _group_boundary(stmt, tokens, sql):
         if not _column(col):
             _scalar(col, "GROUP BY", sql)
             raise UnsupportedSQLShape("Input audits require GROUP BY on columns.", reason="expression")
+    distinct_count = False
     for projection in stmt.expressions:
         expr = projection.unalias()
         if _column(expr):
@@ -193,12 +194,19 @@ def _group_boundary(stmt, tokens, sql):
             if _column(expr.this) or (isinstance(expr, exp.Count) and isinstance(expr.this, exp.Star)
                                       and not _extra(expr.this, set())):
                 continue
+            # DISTINCT applies inside COUNT only. The input query retains every joined row.
+            if isinstance(expr, exp.Count) and isinstance(expr.this, exp.Distinct):
+                distinct = expr.this
+                if (not _extra(distinct, {"expressions"}) and len(distinct.expressions) == 1
+                        and _column(distinct.expressions[0])):
+                    distinct_count = True
+                    continue
         _scalar(expr, "SELECT", sql)
         raise UnsupportedSQLShape("Input audits require columns or simple aggregates.", reason="expression")
     boundaries = [i for i, token in enumerate(tokens) if token.token_type == TT.GROUP_BY]
     if len(boundaries) != 1 or any(t.token_type == TT.PLUS for t in tokens[boundaries[0]:]):
         raise UnsupportedSQLShape("Expected one GROUP BY boundary.", reason="group_by", _hint="group_inputs")
-    return boundaries[0]
+    return boundaries[0], distinct_count
 
 
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
@@ -238,7 +246,19 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         if before_group_by and not stmt.args.get("group"):
             hint = "no_group"
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason, _hint=hint)
-    group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
+    group_start, distinct_count = _group_boundary(stmt, tokens, sql) if before_group_by else (None, False)
+    try:
+        return _parse_inputs(stmt, tokens, sql, connection, prefix, group_start)
+    except UnsupportedSQLShape as err:
+        # Older agents saw "aggregate" first. Keep that reason while explaining the remaining obstacle.
+        if distinct_count:
+            err._hint = err._hint or err.reason
+            err.reason = "aggregate"
+        raise
+
+
+def _parse_inputs(stmt, tokens, sql, connection, prefix, group_start):
+    before_group_by = group_start is not None
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
         raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")
