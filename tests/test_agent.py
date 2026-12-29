@@ -554,6 +554,8 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
     ("count(*) filter(where id>0) from orders group by id", "aggregate", "aggregates"),
     ("count(distinct id+1) from orders group by id", "aggregate", "aggregates"),
     ("id+1 from orders group by id", "expression", "expression"),
+    ("coalesce(sum(id), 0) from orders group by id", "expression", "expression"),
+    ("coalesce(row_number() over (), 0) from orders group by id", "expression", "expression"),
     ("(select 1) from orders group by id", "expression", "subquery"),
 ])
 def test_group_input_refusal(tmp_path, query, reason, hint):

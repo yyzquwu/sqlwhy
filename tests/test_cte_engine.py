@@ -103,15 +103,19 @@ def test_coalesce_feeds_later_filter(con):
     assert [s["after"] for s in trace["stages"]] == [2, 4, 0]
 
 
-def test_coalesce_trace_and_attached_macro(con):
+def test_coalesce_trace_ignores_macros(con):
     sql = "SELECT id, COALESCE(id, CAST(region AS INT)) FROM orders"
     assert trace_row(con, sql, "id", 1)["output_rows"] == 2
     with pytest.raises(duckdb.ConversionException, match="whole ordered report"):
         trace_row(con, sql + " ORDER BY 2", "id", 1)
-    con.execute("ATTACH ':memory:' AS other")
-    con.execute('CREATE MACRO other.main."Coalesce"(x, y) AS x')
-    with pytest.raises(UnsupportedSQLShape, match="macro"):
-        audit_rows(con, sql, "id", 1)
+    # DuckDB calls a macro only through the quoted name.
+    con.execute('CREATE MACRO "coalesce"(x, y) AS 99')
+    assert con.execute('SELECT COALESCE(NULL, 1), "coalesce"(NULL, 1)').fetchone() == (1, 99)
+    counts = [audit_rows(con, f"SELECT id, {value} FROM orders", "id", 1)["violation_count"]
+              for value in ("1", "coalesce(id, 1)")]
+    assert counts[0] == counts[1] > 0
+    with pytest.raises(UnsupportedSQLShape, match="function"):
+        audit_rows(con, 'SELECT id, "coalesce"(id, 1) FROM orders', "id", 1)
 
 
 def test_cte_audit_and_trace_match_native_sql(con):

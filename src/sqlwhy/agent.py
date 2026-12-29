@@ -28,7 +28,6 @@ _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs
                 'replace MEASURE with each relevant total or column, one check each. '
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
-    "coalesce_macro": "A COALESCE macro exists in a connected catalog. " + _DIFF_HINT,
     "qualify": "QUALIFY refused. " + _WINDOW_HINT,
     "where_alias": ("Column and alias? Ask the owner to qualify the column in WHERE. "
                     "Alias only? Expand down to source columns."),

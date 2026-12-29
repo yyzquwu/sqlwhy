@@ -131,7 +131,7 @@ The 2.1.0 codes remain stable. When a newly supported feature exposes another re
 
 Ordinary audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. In `ORDER BY`, unary plus (including `+1` and `+id`) is unsupported. Elsewhere, `SELECT +id` still works for numeric keys. If any catalog on the connection contains a scalar macro named `+`, audit and trace reject both unary and binary `+` operators in the report with reason `expression`, even outside the active search path. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
 
-**New since 2.4.0:** Ordinary SELECT lists accept bare `COALESCE` with supported scalar arguments unless a connected catalog defines a same-named macro, and audits and CTE traces still require a directly projected source key.
+**New since 2.4.0:** Ordinary SELECT lists accept bare `COALESCE` with supported scalar arguments. A quoted call can be a macro and stays unsupported. Audits and CTE traces still require a directly projected source key.
 
 An unordered trace does not check whether other rows or SELECT expressions fail.
 
