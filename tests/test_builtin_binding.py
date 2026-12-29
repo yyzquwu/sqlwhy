@@ -1,10 +1,12 @@
 import json
 
 import duckdb
+import pytest
 
 from sqlwhy import audit_rows, diff_rows, trace_row
 from sqlwhy.demo import open_demo, trace_flat_counts
 from sqlwhy.files import open_tables
+from sqlwhy.query import UnsupportedSQLShape
 
 
 def _functions(node):
@@ -123,12 +125,15 @@ def test_view_and_filter_keep_native_macro_resolution():
             SET search_path = 'other.alt,main';
             CREATE TABLE other.alt.__sqlwhy_rows AS SELECT 'A' k, 1 i;
             CREATE MACRO other.alt.encode(x) AS 'custom';
+            CREATE MACRO other.alt."-"(x,y) AS 42;
             CREATE MACRO other.alt."+"(x,y) AS 42;
             CREATE TEMP MACRO cast_to_type(x,y) AS NULL;
             CREATE VIEW other.alt.__sqlwhy_report AS
                 SELECT k, i, encode(k) v FROM __sqlwhy_rows
         """)
-        sql = "SELECT k FROM __sqlwhy_report WHERE i + 1 = 42 AND v = 'custom'"
+        with pytest.raises(UnsupportedSQLShape, match=r'macro "\+"'):
+            trace_row(con, "SELECT k FROM __sqlwhy_report WHERE i + 1 = 42", "k", "A")
+        sql = "SELECT k FROM __sqlwhy_report WHERE i - 1 = 42 AND v = 'custom'"
         assert con.execute(sql).fetchall() == [("A",)]
         assert trace_row(con, sql, "k", "A")["output_rows"] == 1
         assert audit_rows(con, sql, "k", 1)["violation_count"] == 0
