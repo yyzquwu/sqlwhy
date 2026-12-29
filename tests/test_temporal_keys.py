@@ -94,6 +94,25 @@ def test_trace_inherits_duckdb_casts(con, kind, targets):
             assert trace_row(con, "SELECT k FROM t", "k", target)["output_rows"] == 1
 
 
+@pytest.mark.parametrize("kind", ["DATE", "TIMESTAMP"])
+def test_integer_temporal_target_on_empty_table(tmp_path, capsys, kind):
+    db = tmp_path / "events.duckdb"
+    report = tmp_path / "report.sql"
+    report.write_text("SELECT id FROM events")
+    message = f"Trace target cannot be converted to {kind}."
+    with duckdb.connect(str(db)) as con:
+        con.execute(f"CREATE TABLE events(id {kind})")
+        for target in (20240230, 10**5000):
+            with pytest.raises(duckdb.ConversionException, match=message):
+                trace_row(con, report.read_text(), "id", target)
+    with pytest.raises(SystemExit) as error:
+        main([str(report), "--db", str(db), "--trace", "id=20240230", "--expect", "source_absent"])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert message in captured.err
+
+
 @pytest.mark.parametrize("kind", ["TIMESTAMPTZ", "TIMETZ", "TIMESTAMP_NS", "TIMESTAMP_MS", "TIMESTAMP_S"])
 def test_other_precisions_and_zones_are_trace_only(con, kind):
     con.execute(f"CREATE TABLE t(k {kind})")

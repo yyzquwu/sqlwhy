@@ -299,8 +299,11 @@ def _key_parameter(connection, key_type, value):
     if key_type.id in ("date", "timestamp"):
         parameter = _temporal_parameter(key_type, value)
         # Validate independently of the scan, even when a filter skips every row.
-        if isinstance(parameter, str):
-            invalid = connection.execute(f"SELECT TRY_CAST(? AS {key_type}) IS NULL", [parameter]).fetchone()[0]
+        if isinstance(parameter, str) or type(parameter) is int:
+            # Integers outside HUGEINT and UHUGEINT fail to bind before TRY_CAST runs.
+            invalid = type(parameter) is int and not -(2**127) <= parameter < 2**128
+            if not invalid:
+                invalid = connection.execute(f"SELECT TRY_CAST(? AS {key_type}) IS NULL", [parameter]).fetchone()[0]
             if invalid:
                 raise duckdb.ConversionException(
                     f"Trace target cannot be converted to {key_type}. Check that the target fits the key type."
