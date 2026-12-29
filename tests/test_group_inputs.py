@@ -98,3 +98,15 @@ before_group_by=true
     project.write_text(project.read_text().replace("=true", '="true"'))
     with pytest.raises(ValueError):
         check_project(project)
+
+
+def test_group_flag_requires_full_spelling():
+    from sqlwhy.cli import _parser
+
+    parser = _parser("audit")
+    args = ["q.sql", "--db", "a.db", "--key", "id", "--expect-r", "1"]
+    assert parser.parse_args(args + ["--before-group-by"]).before_group_by
+    for short in ("--b", "--before-group-b"):
+        with pytest.raises(SystemExit) as error:
+            parser.parse_args(args + [short])
+        assert error.value.code == 2

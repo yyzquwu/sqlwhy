@@ -174,12 +174,17 @@ def _check_plus_macro(connection):
         raise _PlusMacroError(_PlusMacroError.message, reason="expression")
 
 
-def _group_boundary(stmt, tokens):
+def _group_boundary(stmt, tokens, sql):
     group = stmt.args.get("group")
     if (not group or not group.expressions or group.args.get("all") is not None or _extra(group, {"expressions"})
-            or any(not _column(col) for col in group.expressions)
-            or _extra(stmt, {"from_", "joins", "expressions", "where", "group"})):
-        raise UnsupportedSQLShape("Input audits require a plain final GROUP BY on columns.", reason="group_by")
+            or any(isinstance(col, (exp.Rollup, exp.Cube, exp.GroupingSets)) for col in group.expressions)
+            or stmt.args.get("having")):
+        raise UnsupportedSQLShape("Input audits require a plain final GROUP BY on columns.",
+                                  reason="group_by", _hint="group_inputs")
+    for col in group.expressions:
+        if not _column(col):
+            _scalar(col, "GROUP BY", sql)
+            raise UnsupportedSQLShape("Input audits require GROUP BY on columns.", reason="expression")
     for projection in stmt.expressions:
         expr = projection.unalias()
         if _column(expr):
@@ -188,10 +193,11 @@ def _group_boundary(stmt, tokens):
             if _column(expr.this) or (isinstance(expr, exp.Count) and isinstance(expr.this, exp.Star)
                                       and not _extra(expr.this, set())):
                 continue
-        raise UnsupportedSQLShape("Input audits require columns or simple aggregates.", reason="group_by")
+        _scalar(expr, "SELECT", sql)
+        raise UnsupportedSQLShape("Input audits require columns or simple aggregates.", reason="expression")
     boundaries = [i for i, token in enumerate(tokens) if token.token_type == TT.GROUP_BY]
     if len(boundaries) != 1 or any(t.token_type == TT.PLUS for t in tokens[boundaries[0]:]):
-        raise UnsupportedSQLShape("Expected one GROUP BY boundary.", reason="group_by")
+        raise UnsupportedSQLShape("Expected one GROUP BY boundary.", reason="group_by", _hint="group_inputs")
     return boundaries[0]
 
 
@@ -222,13 +228,15 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise error_type("Expected a plain SELECT statement")
     if tokens[0].token_type != TT.SELECT:
         raise UnsupportedSQLShape("Expected a plain SELECT statement")
-    group_start = _group_boundary(stmt, tokens) if before_group_by else None
-    extra = None if before_group_by else _extra(stmt, {"from_", "joins", "expressions", "where", "order"})
+    allowed = {"from_", "joins", "expressions", "where"}
+    allowed.update({"group", "having"} if before_group_by else {"order"})
+    extra = _extra(stmt, allowed)
     if extra:
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason,
                                   _hint="limit" if limited else None)
+    group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
         raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")

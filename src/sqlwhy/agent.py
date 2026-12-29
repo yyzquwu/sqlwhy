@@ -22,13 +22,14 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
 
 _DIFF_HINT = " Ask the owner for a saved-output diff."
 _DETAIL_HINTS = {
+    "group_inputs": "Ask the owner for a separate input query. Check its rows only, not totals.",
     "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
     "subquery": "Cannot trace this subquery. Ask the owner for a saved-output diff of the final result.",
     "plus": _PlusMacroError.message + " Ask the owner to diff saved outputs.",
 }
 _SHAPE_HINTS = {
     "distinct": "Cannot trace DISTINCT." + _DIFF_HINT,
-    "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
+    "group_by": "Ask the owner to set before_group_by = true or send a separate query before plain GROUP BY. Rows, not totals.",
     "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
     "invalid_key": "Ask the owner for one existing source key column. Composite keys are unsupported.",
     "set_operation": "Ask the owner for a saved-output diff of the final result.",

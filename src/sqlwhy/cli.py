@@ -54,6 +54,11 @@ def _inputs(parser):
 
 
 class _ArgumentParser(argparse.ArgumentParser):
+    def _get_option_tuples(self, option_string):
+        # argparse handles exact matches first. Exclude only this opt-in from prefix matches.
+        return [match for match in super()._get_option_tuples(option_string)
+                if match[1] != "--before-group-by"]
+
     def error(self, message):
         super().error(_display(message))
 

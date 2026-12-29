@@ -401,6 +401,8 @@ def test_shape_reason(tmp_path, reason, sql):
     with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
         run_checks(folder / "agent.toml", ["after"], limit=0)
     assert failure.value.reason == reason
+    if reason == "group_by":
+        assert "before_group_by = true" in failure.value.hint
     assert failure.value.next_call is None
     assert "Stop" in failure.value.hint
     assert failure.value.retry == {"names": ["after"], "limit": 0}
@@ -463,3 +465,33 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
     assert last.value.reason == "expression"
     assert "subquery" in last.value.hint
     assert last.value.next_call is None
+
+
+@pytest.mark.parametrize("query,reason,hint", [
+    ("id from orders group by id limit 1", "other", "LIMIT/OFFSET"),
+    ("id from orders group by id offset 1", "other", "LIMIT/OFFSET"),
+    ("id from orders group by id order by id", "other", "query shape"),
+    ("distinct id from orders group by id", "distinct", "DISTINCT"),
+    ("id from orders group by id having count(*)>1", "group_by", "separate"),
+    ("id from orders group by rollup(id)", "group_by", "separate"),
+    ("id from orders group by cube(id)", "group_by", "separate"),
+    ("id from orders group by grouping sets ((id),())", "group_by", "separate"),
+    ("id from orders group by all", "group_by", "separate"),
+    ("id from orders", "group_by", "separate"),
+    ("row_number() over () from orders group by id", "window_function", "ranks"),
+    ("id from orders group by id window w as ()", "window_function", "ranks"),
+    ("count(*) filter(where id>0) from orders group by id", "aggregate", "aggregates"),
+    ("count(distinct id) from orders group by id", "aggregate", "aggregates"),
+    ("id+1 from orders group by id", "expression", "expression"),
+    ("(select 1) from orders group by id", "expression", "subquery"),
+])
+def test_group_input_refusal(tmp_path, query, reason, hint):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    cfg.write_text(cfg.read_text() + "\nbefore_group_by = true\n")
+    (folder / "cte_report.sql").write_text("select " + query)
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, ["after"])
+    assert failure.value.reason == reason
+    assert hint in failure.value.hint
+    assert "before_group_by" not in failure.value.hint
