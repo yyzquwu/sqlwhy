@@ -2,20 +2,14 @@
 
 The CLI runs locally. Use deterministic input tables or views built from the same data snapshot. A row-count or value difference describes the data; the expected grain and the business decision belong to the author of the check.
 
-## Upgrading from 2.3.0 (unreleased)
+## Upgrading from 2.3
 
-- Composite keys work in audits, traces and diffs. Version 2.3.0 and earlier silently keep only the last repeated key or trace flag.
+- Review scripts that repeat `--key`, `--after-key` or `--trace`. They now build one ordered composite key. Remove unintended repeats. Repeating the same column is an error.
+- Repeating `--value`, `--db`, `--expect`, `--expect-rows`, agent `--project` or `--call` now exits 2. Run one diff per measure.
+- If an agent reports `example_trace`, use the supplied `retry` with `limit: 0` immediately for totals. The failed call returns no partial results.
 - [Input audits](#optional-group-by-input-audit) accept `COUNT(DISTINCT column)` and count every input row, including duplicates. If another restriction applies, the refusal describes it where the parser recognizes it.
 - Hints for grouped reports explain how to compare each measure in saved outputs. Passing key-only diffs warn that values were not compared in text, Markdown and agent results.
 - INNER and LEFT joins accept `USING` in ordinary audits, traces and GROUP BY input audits.
-
-## Join rules
-
-Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. To mix ON and USING, split the joins into linear CTEs and give duplicate names unique aliases. For NATURAL joins, list the shared columns explicitly in USING.
-
-DuckDB compares all listed columns for equality. NULL never matches NULL. The merged column keeps the left value, type and spelling, including on unmatched LEFT rows. `*` shows each merged column at its first visible position. When a virtual left `rowid` joins a stored right `rowid`, the right column supplies that position. Qualified stars include all columns on that side. Use the left key or merged name for an audit. A qualified right column can appear in the report but cannot identify the source row. The same join rules apply to GROUP BY input audits within their existing SELECT and grouping limits.
-
-In mixed-type join chains DuckDB can evaluate a cast before an earlier join drops a row during tracing. If a trace reports a conversion error, try `sqlwhy audit --limit 0` for totals.
 
 ## Upgrading from 2.2
 
@@ -51,7 +45,7 @@ In mixed-type join chains DuckDB can evaluate a cast before an earlier join drop
 | --- | --- | --- |
 | `sqlwhy report.sql --trace KEY=VALUE …` | An explicit status or row-count expectation fails | One key through its source, joins and filters |
 | `sqlwhy audit report.sql --key COLUMN --expect-rows N …` | Any distinct source key produces a different count | Total violations plus bounded traces |
-| `sqlwhy diff BEFORE AFTER --key COLUMN --value MEASURE …` | A key's multiplicity changes, or its compared values change when `--value` is set | Complete per-category counts plus bounded example keys |
+| `sqlwhy diff BEFORE AFTER --key COLUMN [--value MEASURE] …` | A key's multiplicity changes, or its compared values change when `--value` is set | Complete per-category counts plus bounded example keys |
 | `sqlwhy check project.toml` | Any named check fails | All completed checks in file order |
 
 Exit 0 means completion with the supplied expectations met. Exit 2 means the command could not complete. For CLI JSON on completed runs, read stdout regardless of exit 0 or 1. On an input or execution error, read stderr. For a suite execution error, the CLI reports the failing check and emits no partial JSON report. Standalone traces can write expectation diagnostics to stderr on exit 1. `--limit 0` preserves totals and suppresses examples for audit, diff and check.
@@ -76,6 +70,14 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
 
 Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. Include the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total or other column that matters, one check each. Omit it if the outputs hold nothing besides the key. A key-only diff counts rows per key and misses changed totals. If a key has several rows, add a column such as `lot` to the key to identify each row and catch values swapped between rows. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
+
+## Join rules
+
+Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. To mix ON and USING, split the joins into linear CTEs and give duplicate names unique aliases. For NATURAL joins, list the shared columns explicitly in USING.
+
+DuckDB compares all listed columns for equality. NULL never matches NULL. The merged column keeps the left value, type and spelling, including on unmatched LEFT rows. `*` shows each merged column at its first visible position. When a virtual left `rowid` joins a stored right `rowid`, the right column supplies that position. Qualified stars include all columns on that side. Use the left key or merged name for an audit. A qualified right column can appear in the report but cannot identify the source row. The same join rules apply to GROUP BY input audits within their existing SELECT and grouping limits.
+
+In mixed-type join chains DuckDB can evaluate a cast before an earlier join drops a row during tracing. If a trace reports a conversion error, try `sqlwhy audit --limit 0` for totals.
 
 ## Optional GROUP BY input audit
 
