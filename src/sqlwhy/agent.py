@@ -9,7 +9,7 @@ from .audit import GROUP_SCOPE
 from .engine import _key_column
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
-from .query import UnsupportedSQLShape, _PlusMacroError
+from .query import UnsupportedSQLShape, _PlusMacroError, parse_query
 
 MAX_CHECKS = 32
 MAX_NAME = 128
@@ -22,14 +22,16 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
 
 _DIFF_HINT = " Ask the owner for a saved-output diff."
 _DETAIL_HINTS = {
-    "group_inputs": "Ask the owner for a separate input query. Check its rows only, not totals.",
+    "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
+    "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
+    "eligible_group": "Ask the owner to set before_group_by = true to check rows before GROUP BY, not totals.",
     "limit": "Ask the owner for a separate query before LIMIT/OFFSET. Check its rows only, not top-N membership.",
     "subquery": "Cannot trace this subquery. Ask the owner for a saved-output diff of the final result.",
     "plus": _PlusMacroError.message + " Ask the owner to diff saved outputs.",
 }
 _SHAPE_HINTS = {
     "distinct": "Cannot trace DISTINCT." + _DIFF_HINT,
-    "group_by": "Ask the owner to set before_group_by = true or send a separate query before plain GROUP BY. Rows, not totals.",
+    "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
     "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
     "invalid_key": "Ask the owner for one existing source key column. Composite keys are unsupported.",
     "set_operation": "Ask the owner for a saved-output diff of the final result.",
@@ -42,6 +44,12 @@ _SHAPE_HINTS = {
     "cte": "Cannot trace this CTE structure." + _DIFF_HINT,
     "source": "Ask the owner for a plain table or view without a column alias list.",
     "other": "Cannot trace this query shape." + _DIFF_HINT,
+}
+_INPUT_HINTS = {
+    "limit": "Ask the owner for rows before GROUP BY without before_group_by. LIMIT/OFFSET top-N membership is unchecked.",
+    "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
+    "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
+    "multiple_joins": "Ask the owner to check one join per step without before_group_by.",
 }
 
 
@@ -166,13 +174,30 @@ def run_checks(project, names=None, *, limit=3) -> dict:
     raise error
 
 
+def _audit_hint(err, reason, args):
+    detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
+    hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
+    if args.get("before_group_by"):
+        return _INPUT_HINTS.get(detail or reason, hint)
+    if reason == "group_by" and "sql" in args:
+        # Check the whole shape, including CTEs and joins, without executing the report.
+        try:
+            plan = parse_query(args["sql"], before_group_by=True)
+            _key_column(plan, args["key"])
+        except ValueError:
+            return _SHAPE_HINTS[reason]
+        return _DETAIL_HINTS["eligible_group"]
+    return hint
+
+
 def _execution_error(failure, limit, checks):
     err = failure.error if isinstance(failure, _CheckFailure) else failure
     if isinstance(err, UnsupportedSQLShape):
         message = "Unsupported audit query shape."
         reason = err.reason if type(err.reason) is str and err.reason in _SHAPE_HINTS else "other"
-        detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
-        hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
+        failed_name = failure.name if isinstance(failure, _CheckFailure) else None
+        args = next((params for name, _, params in checks if name == failed_name), {})
+        hint = _audit_hint(err, reason, args)
     else:
         hint = None
         message = "Cannot execute checks. Verify configured sources, queries and columns."

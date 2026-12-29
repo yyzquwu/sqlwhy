@@ -180,7 +180,7 @@ def _group_boundary(stmt, tokens, sql):
             or any(isinstance(col, (exp.Rollup, exp.Cube, exp.GroupingSets)) for col in group.expressions)
             or stmt.args.get("having")):
         raise UnsupportedSQLShape("Input audits require a plain final GROUP BY on columns.",
-                                  reason="group_by", _hint="group_inputs")
+                                  reason="group_by", _hint="group_inputs" if group else "no_group")
     for col in group.expressions:
         if not _column(col):
             _scalar(col, "GROUP BY", sql)
@@ -234,8 +234,10 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     if extra:
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
-        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason,
-                                  _hint="limit" if limited else None)
+        hint = "limit" if limited else None
+        if before_group_by and not stmt.args.get("group"):
+            hint = "no_group"
+        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason, _hint=hint)
     group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):

@@ -362,7 +362,7 @@ def test_bounded_stages_and_project(tmp_path):
     ("expression", "SELECT product(id) FROM orders"),
     ("window_function", "SELECT id FROM orders WINDOW w AS (ORDER BY id)"),
     ("distinct", "SELECT DISTINCT id FROM orders"),
-    ("group_by", "SELECT id, count(*) FROM orders GROUP BY id"),
+    ("group_by", "SELECT id, count(*) FROM orders o GROUP BY id"),
     ("set_operation", "SELECT id FROM orders UNION SELECT id FROM payments"),
     ("multiple_joins", "SELECT * FROM orders o JOIN payments p ON o.id=p.id JOIN payments q ON o.id=q.id"),
     ("join_type", "SELECT * FROM orders o RIGHT JOIN payments p ON o.id=p.id"),
@@ -477,7 +477,8 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
     ("id from orders group by cube(id)", "group_by", "separate"),
     ("id from orders group by grouping sets ((id),())", "group_by", "separate"),
     ("id from orders group by all", "group_by", "separate"),
-    ("id from orders", "group_by", "separate"),
+    ("id from orders", "group_by", "omit before_group_by"),
+    ("id from orders order by id", "other", "omit before_group_by"),
     ("row_number() over () from orders group by id", "window_function", "ranks"),
     ("id from orders group by id window w as ()", "window_function", "ranks"),
     ("count(*) filter(where id>0) from orders group by id", "aggregate", "aggregates"),
@@ -494,4 +495,25 @@ def test_group_input_refusal(tmp_path, query, reason, hint):
         run_checks(cfg, ["after"])
     assert failure.value.reason == reason
     assert hint in failure.value.hint
+    assert "before_group_by = true" not in failure.value.hint
+    if hint in ("separate", "ranks", "LIMIT/OFFSET", "aggregates"):
+        assert "without before_group_by" in failure.value.hint
+
+
+@pytest.mark.parametrize("sql", [
+    "select id from orders o group by id having count(*) > 1",
+    "select id from orders o group by rollup(id)",
+    "select count(distinct id) from orders o group by id",
+    "select count(*) filter(where id > 0) from orders o group by id",
+    "select id from orders o group by id order by id",
+    "select o.id from orders o join payments p on o.id < p.id group by o.id",
+    "with x as (select id from orders o group by id) select id from x",
+])
+def test_ineligible_group_hint(tmp_path, sql):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text(sql)
+    with pytest.raises(CheckError) as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert failure.value.reason == "group_by"
     assert "before_group_by" not in failure.value.hint
+    assert "separate query before GROUP BY" in failure.value.hint
