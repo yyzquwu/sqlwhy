@@ -5,6 +5,7 @@ import json
 import duckdb
 
 from ._logging import suppress_sqlglot_logs
+from .audit import GROUP_SCOPE
 from .engine import _key_column
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
@@ -15,7 +16,7 @@ MAX_NAME = 128
 MAX_LIMIT = 5
 MAX_STAGES = 8
 
-_AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "violation_count")
+_AUDIT = ("expected_rows", "source_rows", "source_keys", "report_rows", "input_rows", "violation_count")
 _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_keys",
          "decreased_keys", "modified_keys", "changed_keys")
 
@@ -82,11 +83,17 @@ def _suite(project):
 def list_checks(project) -> dict:
     """List configured expectations without reading SQL or opening data sources."""
     checks, _ = _suite(project)
-    return dict(schema_version=1, checks=[
-        dict(name=name, type=kind, expected_rows=args["expected_rows"]) if kind == "audit"
-        else dict(name=name, type=kind, compare_values="value" in args)
-        for name, kind, args in checks
-    ])
+    catalog = []
+    for name, kind, args in checks:
+        entry = dict(name=name, type=kind)
+        if kind == "audit":
+            if args["before_group_by"]:
+                entry["scope"] = GROUP_SCOPE
+            entry["expected_rows"] = args["expected_rows"]
+        else:
+            entry["compare_values"] = "value" in args
+        catalog.append(entry)
+    return dict(schema_version=1, checks=catalog)
 
 
 def _trace(example):
@@ -128,7 +135,8 @@ def _summary(row):
     audit = kind == "audit"
     counts = {k: result[k] for k in (_AUDIT if audit else _DIFF) if k in result}
     counts["examples"] = list(map(_trace if audit else _diff, result["examples"]))
-    return dict(name=name, type=kind, passed=row["passed"], result=counts)
+    scope = {"scope": row["scope"]} if "scope" in row else {}
+    return dict(name=name, type=kind, **scope, passed=row["passed"], result=counts)
 
 
 @suppress_sqlglot_logs()

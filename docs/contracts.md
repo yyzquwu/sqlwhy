@@ -48,19 +48,41 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 
 | Check type | Required fields beyond `name` and `type` | Optional fields |
 | --- | --- | --- |
-| `audit` | `sql`, `key`, `expect_rows` | — |
+| `audit` | `sql`, `key`, `expect_rows` | `before_group_by` (boolean, default false) |
 | `diff` | `before`, `after`, `key` | `after_key`, `value` |
 
 An audit's key refers to the leftmost source column before any rename. A diff's key names a column of each saved output; use `after_key` for a renamed candidate column. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. A diff checks multiplicities and optionally one column's values. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
+
+## Optional GROUP BY input audit
+
+For `SELECT cid, sum(total) FROM orders GROUP BY cid`, run
+`sqlwhy audit revenue.sql --db sales.duckdb --key oid --expect-rows 1 --before-group-by`.
+In an audit check set `before_group_by = true`, `key = "oid"` and `expect_rows = 1`.
+This asks whether each order reaches the grouping once. A customer with two orders
+could lose one and still pass a one-row check keyed by customer. An intentional
+WHERE exclusion also counts as zero for that source key.
+
+DuckDB evaluates the whole report first. A separate query counts source keys
+after the same JOIN and WHERE, which can require another scan. A pass covers
+input multiplicity only. It cannot verify totals, HAVING, grouped rows or
+whether the right rows survived. Use stable sources and a read-only transaction.
+The agent runs only the scope configured by the owner.
+
+Use a single SELECT with a final GROUP BY on column names and the usual
+source, join and filter restrictions. Project columns, simple SUM, AVG, MIN,
+MAX or COUNT of a column, or COUNT(*). The source key may be absent from
+the projection. CTEs, HAVING, GROUP BY ALL, grouping extensions, DISTINCT,
+FILTER, windows, ordering and limits are refused in this mode.
 
 ## Machine-readable results
 
 Consumers may rely on these fields in 2.x and should accept additional fields. Human-readable formatting and diagnostic wording can change.
 
 - A trace includes `target`, `status`, `output_rows` and `stages`. Status is `present`, `removed` or `source_absent`. Each stage carries its clause and before/after counts. In a CTE trace, `cte` names the step or is null for the outer SELECT.
-- An audit includes `source_rows`, `source_keys`, `report_rows`, `expected_rows`, `key`, `violation_count`, and `examples`. NULL source keys form one group.
+- An ordinary audit includes `source_rows`, `source_keys`, `report_rows`, `expected_rows`, `key`, `violation_count`, and `examples`. NULL source keys form one group.
+- An explicit input audit uses `input_rows` in place of `report_rows`. Example `output_rows` and `expected_rows` refer to the input of GROUP BY. The scope label appears on the standalone result or on the suite and agent check beside `passed`, and in agent discovery.
 - A diff includes `before_rows`, `after_rows`, `added_keys`, `removed_keys`, `increased_keys`, `decreased_keys`, `changed_keys` and `examples`. The four categories are disjoint. With `value`, `modified_keys` is a fifth category for equal key counts but different value multiplicities. Examples include key and row counts. Value examples show one decreased and one increased value where present, each with both frequencies. A null witness means no such value; a witness whose `value` is null describes SQL NULL. Text comparisons use exact UTF-8 bytes. Compatible numeric comparisons use DuckDB equality for the same type on both sides.
-- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names and aggregate counts only. Source values can appear in text and JSON examples.
+- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. Source values can appear in text and JSON examples.
 
 ## Agent errors
 
@@ -79,7 +101,7 @@ The 2.1.0 codes remain stable. LIMIT/OFFSET still report `other` and expression 
 
 ## Report ordering
 
-Audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. In `ORDER BY`, unary plus (including `+1` and `+id`) is unsupported. Elsewhere, `SELECT +id` still works for numeric keys. If any catalog on the connection contains a scalar macro named `+`, audit and trace reject both unary and binary `+` operators in the report with reason `expression`, even outside the active search path. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
+Ordinary audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. In `ORDER BY`, unary plus (including `+1` and `+id`) is unsupported. Elsewhere, `SELECT +id` still works for numeric keys. If any catalog on the connection contains a scalar macro named `+`, audit and trace reject both unary and binary `+` operators in the report with reason `expression`, even outside the active search path. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
 
 An unordered trace does not check whether other rows or SELECT expressions fail.
 
@@ -101,6 +123,6 @@ Generated SQL binds built-in functions to `system.main`. Audit and diff examples
 
 The source distribution provides two offline adoption examples beyond the trace parser's SQL subset. The QuickBooks example compares a full pre-fix compilation with a local INNER-to-LEFT repair on synthetic staging data and finds the restored debit and credit for payment 1. The Shopify example compares the compiled query with a local shipping rollup and finds a value change for `save5`. Run `python -m pytest -q tests/test_diff.py tests/test_diff_values.py` after installing the test extra.
 
-The public imports are `trace_row(connection, sql, key, value)`, `audit_rows(connection, sql, key, expected_rows, limit=5)`, `diff_rows(connection, before, after, key, *, after_key=None, value=None, limit=5)` and `check_project(path, *, limit=5)`. They return dictionaries. Callers of the first three own their DuckDB connection and transaction. Start a read-only transaction before obtaining counts and examples to guard against concurrent changes to data, macros and other definitions. The CLI and `check_project` handle the transaction for you.
+The public imports are `trace_row(connection, sql, key, value)`, `audit_rows(connection, sql, key, expected_rows, limit=5, *, before_group_by=False)`, `diff_rows(connection, before, after, key, *, after_key=None, value=None, limit=5)` and `check_project(path, *, limit=5)`. They return dictionaries. Callers of the first three own their DuckDB connection and transaction. Start a read-only transaction before obtaining counts and examples to guard against concurrent changes to data, macros and other definitions. The CLI and `check_project` handle the transaction for you.
 
 Breaking changes to these contracts require a new major version. The supported SQL shapes and exhibited limitations are documented in the [README](../README.md#scope). A full-output diff runs on already-built tables or views, including outputs from SQL beyond the trace parser's scope.

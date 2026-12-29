@@ -9,7 +9,7 @@ from pathlib import Path
 import duckdb
 
 from ._logging import suppress_sqlglot_logs
-from .audit import audit_rows
+from .audit import GROUP_SCOPE, audit_rows
 from .demo import DEMOS, open_demo, trace_flat_counts
 from .diff import diff_rows
 from .engine import trace_row
@@ -115,6 +115,7 @@ def _parser(command):
         _inputs(parser)
         if audit:
             parser.add_argument("--key", required=True, metavar="COLUMN", help="key column on the leftmost table")
+            parser.add_argument("--before-group-by", action="store_true", help=GROUP_SCOPE)
         else:
             parser.add_argument("--trace", required=True, metavar="KEY=VALUE", type=_trace_arg,
                                 help="source key and value (NULL for SQL NULL, double quotes for text)")
@@ -126,7 +127,7 @@ def _parser(command):
     if not audit:
         parser.add_argument("--expect", choices=STATUSES, help="exit 1 when the trace status differs")
     parser.add_argument("--expect-rows", metavar="N", type=_nonnegative_int, required=audit,
-                        help="exit 1 when any source key has a different report row count"
+                        help="exit 1 when any source key has a different row count in the selected scope"
                         if audit else "expected report rows per source key")
     return parser
 
@@ -195,9 +196,13 @@ def _show_audit(result):
     expected = result["expected_rows"]
     examples = result["examples"]
     rows = "row" if expected == 1 else "rows"
-    print(f"Expected {expected} report {rows} per {_display(result['key'])}")
+    if "scope" in result:
+        print(result["scope"])
+    label = "input" if "input_rows" in result else "report"
+    count = result[f"{label}_rows"]
+    print(f"Expected {expected} {label} {rows} per {_display(result['key'])}")
     print(f"Source rows {result['source_rows']}  |  Source keys {result['source_keys']}"
-          f"  |  Report rows {result['report_rows']}")
+          f"  |  {label.title()} rows {count}")
     print(f"Violations {result['violation_count']}  |  Examples shown {len(examples)}")
     for trace in examples:
         target = trace["target"]
@@ -267,11 +272,13 @@ def main(argv=None):
                 count = row["result"]["violation_count" if audit else "changed_keys"]
                 unit = "violation" if audit else "changed key"
                 name = html.escape(" ".join(_display(row["name"]).splitlines()))
-                print(f"- **{'PASS' if row['passed'] else 'FAIL'}** <code>{name}</code> "
+                scope = f" {row['scope']}" if "scope" in row else ""
+                print(f"- **{'PASS' if row['passed'] else 'FAIL'}**{scope} <code>{name}</code> "
                       f"({count} {unit}{'' if count == 1 else 's'})")
         else:
             for row in report["checks"]:
-                print(f"{'PASS' if row['passed'] else 'FAIL'}  {_display(row['name'])}")
+                scope = f"  {row['scope']}" if "scope" in row else ""
+                print(f"{'PASS' if row['passed'] else 'FAIL'}{scope}  {_display(row['name'])}")
                 if not row["passed"]:
                     (_show_audit if row["type"] == "audit" else _show_diff)(row["result"])
             print(f"{len(report['checks'])} checks, {report['failed_checks']} failed")
@@ -300,7 +307,8 @@ def main(argv=None):
             elif audit or cte_demo:
                 result = audit_rows(con, sql, "o.id" if cte_demo else args.key,
                                     1 if args.expect_rows is None else args.expect_rows,
-                                    limit=5 if args.limit is None else args.limit)
+                                    limit=5 if args.limit is None else args.limit,
+                                    before_group_by=audit and args.before_group_by)
             elif flat:
                 result = trace_flat_counts(con)
             else:
