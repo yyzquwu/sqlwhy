@@ -464,8 +464,9 @@ def test_agent_hides_guarded_audit_example_failure(tmp_path):
     (tmp_path / "input.csv").write_text("id,s\n81001,1\n81002,PRIVATE_BAD\n")
     (tmp_path / "report.sql").write_text(
         "WITH a AS (SELECT id, s FROM t WHERE s::INT > 0 AND id > 0) SELECT id FROM a WHERE id = 81001")
-    with pytest.raises(CheckError, match="Cannot execute") as failure:
+    with pytest.raises(CheckError, match="Totals succeeded") as failure:
         run_checks(cfg)
+    assert run_checks(cfg, **failure.value.retry)["failed_checks"] == 1
     assert failure.value.__cause__ is failure.value.__context__ is None
     assert "PRIVATE_BAD" not in "".join(traceback.format_exception(failure.value))
 
@@ -560,13 +561,15 @@ def test_ineligible_group_hint(tmp_path, sql):
     assert "separate query before GROUP BY" in failure.value.hint
 
 
-@pytest.mark.parametrize("condition", ["USING k", "USING (o.id)", "USING ()"])
-def test_using_syntax_hint(tmp_path, condition):
+@pytest.mark.parametrize("condition, reason", [
+    ("USING k", "join_condition"), ("USING (o.id)", "join_condition"), ("USING ()", "join_type"),
+])
+def test_using_syntax_hint(tmp_path, condition, reason):
     folder = copytree(DEMO.parent, tmp_path / "audit")
     (folder / "cte_report.sql").write_text(f"SELECT o.id FROM orders o JOIN payments p {condition}")
     with pytest.raises(CheckError) as failure:
         run_checks(folder / "agent.toml", ["after"])
-    assert failure.value.reason == "join_condition"
+    assert failure.value.reason == reason
     assert "USING (k)" in failure.value.hint
     assert "comparable types" not in failure.value.hint
 
@@ -584,3 +587,66 @@ def test_using_forward_cte_preserves_other_checks(tmp_path):
     assert failure.value.reason == "cte"
     assert failure.value.next_call == {"names": ["after"], "limit": 3}
     assert run_checks(cfg, **failure.value.next_call)["failed_checks"] == 0
+
+
+@pytest.mark.parametrize("joins, reason, hint", [
+    ("RIGHT JOIN payments p USING(id)", "join_condition", "RIGHT JOIN"),
+    ("FULL JOIN payments p USING(id)", "join_condition", "Only inner and left"),
+    ("JOIN payments p USING(id) NATURAL JOIN payments q", "multiple_joins", "NATURAL JOIN"),
+    ("JOIN payments p USING(id) RIGHT JOIN payments q ON o.id=q.id", "multiple_joins", "RIGHT JOIN"),
+    ("JOIN payments p ON o.id=p.id RIGHT JOIN payments q ON o.id=q.id", "multiple_joins", "RIGHT JOIN"),
+    ("JOIN payments p USING(id) LEFT JOIN payments q USING(missing)", "join_condition", "each USING name"),
+])
+def test_unsupported_joins_keep_codes_and_name_the_type(tmp_path, joins, reason, hint):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text(f"SELECT o.id FROM orders o {joins}")
+    with pytest.raises(CheckError) as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert failure.value.reason == reason
+    assert hint in failure.value.hint
+
+
+def test_grouped_key_and_mixed_join_guidance(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    cfg = folder / "agent.toml"
+    cfg.write_text(cfg.read_text().replace('key = "o.id"', 'key = "o.unknown"'))
+    sql = folder / "cte_report.sql"
+    sql.write_text("SELECT id FROM orders o GROUP BY id")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, ["after"])
+    assert "existing source key" in failure.value.hint
+    cfg.write_text(cfg.read_text() + "\nbefore_group_by = true\n")
+    sql.write_text("SELECT id FROM orders o JOIN payments p USING(id) JOIN payments q ON o.id=q.id GROUP BY id")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, ["after"])
+    assert "separate ungrouped query with one join per CTE" in failure.value.hint
+    assert "saved-output diff" in failure.value.hint
+    # The advice works: the same joins without grouping, one per CTE.
+    cfg.write_text(cfg.read_text().replace("o.unknown", "o.id").replace("before_group_by = true", ""))
+    sql.write_text("WITH p AS (SELECT o.id FROM orders o LEFT JOIN payments p USING(id)) "
+                   "SELECT p.id FROM p LEFT JOIN payments q ON p.id=q.id")
+    assert run_checks(cfg, ["after"])["checks"][0]["type"] == "audit"
+
+
+def test_examples_only_retry_preserves_other_checks(tmp_path):
+    cfg = tmp_path / "agent.toml"
+    cfg.write_text('version=1\ndatabase="data.duckdb"\n' + "".join(
+        f'[[checks]]\nname="{name}"\ntype="audit"\nkey="k"\nexpect_rows=1\nsql="{name}.sql"\n'
+        for name in ("first", "mixed", "last")))
+    with duckdb.connect(str(tmp_path / "data.duckdb")) as db:
+        db.execute("""
+            CREATE TABLE a AS SELECT * FROM (VALUES ('01'), ('true')) t(k);
+            CREATE TABLE b AS SELECT 'true' AS k;
+            CREATE TABLE c AS SELECT true AS k;
+        """)
+    for name in ("first", "last"):
+        (tmp_path / f"{name}.sql").write_text("SELECT k FROM a")
+    (tmp_path / "mixed.sql").write_text("SELECT * FROM a JOIN b USING(k) JOIN c USING(k)")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, limit=2)
+    err = failure.value
+    assert err.retry == {"names": ["mixed"], "limit": 0}
+    assert "limit" in err.hint and "totals" in err.hint
+    assert err.next_call == {"names": ["first", "last"], "limit": 2}
+    assert run_checks(cfg, **err.next_call)["failed_checks"] == 0
+    assert run_checks(cfg, **err.retry)["checks"][0]["result"]["violation_count"] == 1

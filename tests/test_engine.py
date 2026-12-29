@@ -38,7 +38,7 @@ def test_join_and_where_report_mixed_results(db, kind, unknown, preserved):
         "outcome": "FALSE", "inputs": {'"p"."ok"': False, '"o"."line"': 1},
     }
     assert {"outcome": "UNKNOWN", "inputs": {'"p"."ok"': None, '"o"."line"': 1}} in where["samples"]
-    assert ("NULLs on the right" in join["detail"]) == bool(preserved)
+    assert join["detail"].endswith("1 unmatched source row.")
 
 
 def test_missing_source_and_null_key_are_distinct(db):

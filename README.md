@@ -79,8 +79,8 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.3.0' sqlwhy-agent --project /absolute/p
 - Each run loads all configured data sources, even when you select only some checks.
 - Use up to 32 checks with names up to 128 characters. Set `limit` to 0–5 examples per check (default 3). Each example shows up to eight stage changes. Totals cover all keys.
 - `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 and go to stderr. For recognized unsupported SQL shapes and invalid audit keys, read the [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#agent-errors) and the hint in `error`. MCP includes both in its error text. **After 2.3.0**, hints for grouped totals explain how to compare each measure in saved outputs.
-- A refused batch returns no results. If present, the value of `next` (MCP `Next:`) is the whole argument object for `run_checks`. Otherwise stop. Use `retry` after correcting the refused check.
-- Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. Use `err.next_call` if present. After fixing the refused check, retry with `run_checks(project, **err.retry)`.
+- A refused batch returns no results. If present, the value of `next` (MCP `Next:`) is the whole argument object for `run_checks`. For `example_trace`, run `retry` immediately with its supplied `limit: 0` for totals. For other errors, correct the check before retrying.
+- Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. Use `err.next_call` if present. Follow the hint and retry with `run_checks(project, **err.retry)`.
 
 If you add a second check that uses `SELECT DISTINCT`, `run_checks` with `{}` refuses the batch and returns this `next` value to rerun `orders`:
 
@@ -146,7 +146,7 @@ The second command passes. Substitute `examples/payments_fanout.csv` for the pay
 
 Export both reports from the same data snapshot. Include the full group key in both outputs, even if you need to add columns to the SELECT list. For example, save `SELECT id, sum(v) AS total FROM a GROUP BY id` and compare by `id`. Using the total as the key can hide totals swapped between groups.
 
-For grouped totals use `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Replace `MEASURE` with each total or other column that matters, one check each. A key-only diff counts rows per key and misses changed totals. If the output holds nothing besides the key, such as `SELECT DISTINCT id`, compare by `id` alone. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
+For grouped totals use `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Replace `MEASURE` with each total or other column that matters, one check each. A key-only diff counts rows per key and misses changed totals. If a key has several rows, add a column such as `lot` to the key to identify each row and catch values swapped between rows. If the output holds nothing besides the key, such as `SELECT DISTINCT id`, compare by `id` alone. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
 
 ```sh
 sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key order_id --value MEASURE

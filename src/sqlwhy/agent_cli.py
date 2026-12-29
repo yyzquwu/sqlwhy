@@ -8,6 +8,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from .agent import MAX_CHECKS, MAX_LIMIT, MAX_NAME, CheckError, list_checks, run_checks
+from .cli import _Once
 
 _CHECKS = {"type": "array", "maxItems": MAX_CHECKS, "items": {"type": "object", "required": ["name", "type"]}}
 _TOOLS = {
@@ -19,7 +20,7 @@ _TOOLS = {
         "Omit names for all. Inspect failed_checks. A pass covers only the stated scope. "
         "matched_pairs counts pairs. At the join stage, a left join keeps unmatched left rows. "
         "An inner join drops them. No IDs or values. limit=0 for counts only. "
-        "Run next if given. Retry only after correction.",
+        "Run next if given. Follow the retry hint.",
         {"names": {"type": "array", "minItems": 1, "maxItems": MAX_CHECKS, "uniqueItems": True,
                    "items": {"type": "string", "minLength": 1, "maxLength": MAX_NAME}},
          "limit": {"type": "integer", "minimum": 0, "maximum": MAX_LIMIT, "default": 3}},
@@ -77,7 +78,8 @@ async def _serve(project):
                 if err.reason is None:
                     raise
                 retry = json.dumps(err.retry, separators=(",", ":"))
-                message = f"Reason: {err.reason}. {err.hint} Retry after correction: {retry}"
+                label = "Retry" if err.reason == "example_trace" else "Retry after correction"
+                message = f"Reason: {err.reason}. {err.hint} {label}: {retry}"
                 if err.next_call:
                     message += f" Next: {json.dumps(err.next_call, separators=(',', ':'))}"
                 raise ValueError(message) from None
@@ -90,10 +92,10 @@ async def _serve(project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--project", help="Trusted sqlwhy TOML file")
+    parser.add_argument("--project", action=_Once, help="Trusted sqlwhy TOML file")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--describe", action="store_true", help="Print the tool schemas as JSON")
-    mode.add_argument("--call", choices=_TOOLS, help="Read one UTF-8 JSON argument object from stdin (64 KiB max)")
+    mode.add_argument("--call", action=_Once, choices=_TOOLS, help="Read one UTF-8 JSON argument object from stdin (64 KiB max)")
     mode.add_argument("--mcp", action="store_true", help="Serve tools over MCP stdio")
     opts = parser.parse_args()
     if opts.describe:
