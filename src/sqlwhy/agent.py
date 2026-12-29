@@ -55,7 +55,7 @@ class CheckError(ValueError):
             self.hint = f"{hint} No results. {action}"
             super().__init__(f"{message} {self.hint} After correction: {json.dumps(self.retry)}")
         else:
-            super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
+            super().__init__(f"No results. Stop. {message} Retry only after correction: {json.dumps(self.retry)}")
 
 
 def _check_specific(err):

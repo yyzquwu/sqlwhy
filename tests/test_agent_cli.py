@@ -106,7 +106,10 @@ class AgentCliTests(unittest.TestCase):
 
     def assert_unsupported_query(self, message):
         self.assertIn("Cannot execute checks", message)
-        self.assertEqual(json.loads(message.split("Retry with ", 1)[1]), {"names": ["after"], "limit": 3})
+        self.assertIn("No results. Stop.", message)
+        self.assertIn("Verify configured sources, queries and columns.", message)
+        self.assertEqual(json.loads(message.split("Retry only after correction: ", 1)[1]),
+                         {"names": ["after"], "limit": 3})
         for hidden in ("before", "EXPLAIN", "SELECT", self.sql.name, "o.id", "violation_count", "failed_checks"):
             self.assertNotIn(hidden, message)
 
@@ -139,6 +142,7 @@ class AgentCliTests(unittest.TestCase):
         failure = json.loads(err.stderr)
         self.assertEqual(failure["retry"], {"names": ["after"], "limit": 3})
         self.assertNotIn("reason", failure)
+        self.assertNotIn("next", failure)
         self.assert_unsupported_query(failure["error"])
         self.assertNotIn(b"private_literal", err.stderr)
 
