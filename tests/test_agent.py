@@ -408,6 +408,15 @@ def test_shape_reason(tmp_path, reason, sql):
     assert failure.value.retry == {"names": ["after"], "limit": 0}
 
 
+def test_using_join_hint(tmp_path):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text("SELECT o.id FROM orders o JOIN payments p USING (id)")
+    with pytest.raises(CheckError) as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert failure.value.reason == "join_condition"
+    assert "explicit ON column equalities. USING is unsupported." in failure.value.hint
+
+
 def test_unknown_shape_reason(monkeypatch):
     from sqlwhy.query import UnsupportedSQLShape
 

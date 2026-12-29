@@ -37,7 +37,7 @@ _SHAPE_HINTS = {
     "set_operation": "Ask the owner for a saved-output diff of the final result.",
     "multiple_joins": "Ask the owner to check one join per step.",
     "join_type": "Only inner and left joins are traceable." + _DIFF_HINT,
-    "join_condition": "Joins require column equalities." + _DIFF_HINT,
+    "join_condition": "Joins require explicit ON column equalities. USING is unsupported." + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression." + _DIFF_HINT,
     "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",
@@ -65,7 +65,7 @@ class CheckError(ValueError):
             self.hint = f"{hint} No results. {action}"
             super().__init__(f"{message} {self.hint} After correction: {json.dumps(self.retry)}")
         else:
-            super().__init__(f"{message} Retry with {json.dumps(self.retry)}")
+            super().__init__(f"No results. Stop. {message} Retry only after correction: {json.dumps(self.retry)}")
 
 
 def _check_specific(err):
