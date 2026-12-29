@@ -7,6 +7,7 @@ import duckdb
 
 from .audit import audit_rows
 from .diff import diff_rows
+from .engine import _parts
 from .files import TABLE_NAME, load_sql, open_db, open_tables
 from .query import _with_context
 
@@ -34,6 +35,13 @@ def _text(value, field):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a nonempty string.")
     return value
+
+
+def _field(value, name):
+    if name in ("key", "after_key") and isinstance(value, list):
+        _parts(value)
+        return value
+    return _text(value, name)
 
 
 def _load_checks(items, root, read_sql):
@@ -65,11 +73,11 @@ def _load_checks(items, root, read_sql):
                     raise ValueError("expect_rows must be a nonnegative integer.")
                 file = root / _text(row["sql"], "sql")
                 sql = load_sql(file) if read_sql else file
-                key = _text(row["key"], "key") if read_sql else row["key"]
+                key = _field(row["key"], "key") if read_sql else row["key"]
                 args = dict(sql=sql, key=key, expected_rows=n, before_group_by=before_group_by)
             elif kind == "diff":
                 _fields(row, (*common, "before", "after"), ("after_key", "value"))
-                args = {k: _text(v, k) for k, v in row.items() if k not in ("name", "type")}
+                args = {k: _field(v, k) for k, v in row.items() if k not in ("name", "type")}
             else:
                 raise ValueError("type must be 'audit' or 'diff'.")
             checks.append((name, kind, args))

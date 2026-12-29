@@ -15,6 +15,12 @@ _ID = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
 _KEY = re.compile(rf"(?:(?P<qual>{_ID})\s*\.\s*)?(?P<col>{_ID})")
 _TRUTH = ("TRUE", "FALSE", "UNKNOWN")
 _SAMPLE_LIMIT = 3
+_KEY_TYPES = {
+    "boolean", "tinyint", "smallint", "integer", "bigint", "hugeint",
+    "utinyint", "usmallint", "uinteger", "ubigint", "uhugeint", "decimal",
+    "float", "double", "varchar", "blob", "uuid", "date", "timestamp",
+}
+Key = str | list[str] | tuple[str, ...]
 
 
 def _quote(ident: str) -> str:
@@ -42,6 +48,28 @@ def _key_column(plan: Query, key: str, source_names=None) -> str:
         raise ValueError(f"Unknown source key {col!r} on {plan.base_sql}. Use its source name before any rename. "
                          f"Source columns include {available}.")
     return f"{_quote(plan.base_alias)}.{_quote(col)}"
+
+
+def _parts(key: Key) -> tuple[str, ...]:
+    if isinstance(key, str):
+        return (key,)
+    if isinstance(key, (list, tuple)) and len(key) >= 2 and all(isinstance(k, str) and k.strip() for k in key):
+        return tuple(key)
+    raise ValueError("Use one column name or a list of at least two key columns.")
+
+
+def _key_columns(plan, key, source_names=None):
+    if isinstance(key, str):
+        return (_key_column(plan, key, source_names),)
+    columns = tuple(_key_column(plan, part, source_names) for part in _parts(key))
+    if len({col.translate(_FOLD) for col in columns}) != len(columns):
+        raise ValueError("Use each source key column only once.")
+    return columns
+
+
+def _key_metadata(connection, plan, columns):
+    description = connection.sql(f"SELECT {', '.join(columns)} FROM {plan.base_sql}").description
+    return tuple(col[0] for col in description), tuple(col[1] for col in description)
 
 
 def _cte_name(label: str, plan: Query, relations=()) -> str:
@@ -119,13 +147,11 @@ def _sample_type(kind):
     return kind
 
 
-def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key=False, text_inputs=(),
-          prefix="", relations=(), parameter="?") -> tuple[str, int]:
+def _scan(plan: Query, key_filter: str, columns: list[str], native_only=False, text_inputs=(),
+          prefix="", relations=()) -> tuple[str, int]:
     """Build a single read statement for counts and evidence from one snapshot."""
     rows = _cte_name("rows", plan, relations)
     ctes, stats = [], []
-    target = f"system.main.cast_to_type({parameter}, {key})"
-    key_filter = f"WHERE {key} IS NULL" if null_key else f"WHERE {key} IS NOT DISTINCT FROM {target}"
     args = 1
     if plan.join_sql:
         source = _cte_name("source", plan, relations)
@@ -168,7 +194,7 @@ def _scan(plan: Query, key: str, columns: list[str], native_only=False, null_key
         f"{rows}{fields} AS (SELECT {select} FROM {plan.base_sql} {join}\n{key_filter})"
     )
     with_sql = f"{prefix}, " if prefix else "WITH "
-    return f"{with_sql}{', '.join(ctes)} SELECT {', '.join(stats)} FROM {rows}", 0 if null_key else args
+    return f"{with_sql}{', '.join(ctes)} SELECT {', '.join(stats)} FROM {rows}", args
 
 
 def _json(value):
@@ -340,7 +366,7 @@ def _key_parameter(connection, key_type, value):
     return value
 
 
-def _prepare_trace(connection, plan, key_col, prefix="", *, sample_inputs=True):
+def _prepare_trace(connection, plan, prefix="", *, sample_inputs=True):
     columns, types = _sample_columns(connection, plan, prefix)
     # Count-only callers still need bound types to classify guarded predicates.
     text_inputs = tuple(i for i, kind in enumerate(types.values()) if kind == "VARCHAR")
@@ -368,14 +394,35 @@ def _trace_query(connection, statement, params, plan, label="", *, bind_only=Fal
                      "If the report runs, use sqlwhy audit --limit 0 for totals.")
 
 
-def _trace_stages(connection, plan, key_col, value, prepared, prefix="", relations=(), label=""):
+def _parameters(connection, types, value):
+    if len(types) == 1:
+        return (_key_parameter(connection, types[0], value),)
+    for kind in types:
+        if kind.id not in _KEY_TYPES:
+            raise ValueError(f"Composite trace does not support key type {kind}. Use scalar audit key types.")
+    if not isinstance(value, (list, tuple)) or len(types) != len(value):
+        raise ValueError("Supply one trace value per key column in the same order.")
+    return tuple(_key_parameter(connection, kind, item) for kind, item in zip(types, value, strict=True))
+
+
+def _check_bindings(connection, parameters, plan, label=""):
+    expressions = ", ".join("?" for _ in parameters)
+    _trace_query(connection, f"SELECT {expressions}", list(map(_bind_value, parameters)), plan, label, bind_only=True)
+
+
+def _trace_stages(connection, plan, keys, parameters, prepared, prefix="", relations=(), label=""):
     columns, native_only, text_inputs, sample_inputs = prepared
-    parameter = "system.main.make_timestamp(?)" if isinstance(value, _FirstDay) else "?"
-    statement, args = _scan(plan, key_col, columns if sample_inputs else [],
-                            native_only=native_only, null_key=value is None,
-                            text_inputs=text_inputs, prefix=prefix, relations=relations,
-                            parameter=parameter)
-    stats = _trace_query(connection, statement, [_bind_value(value)] * args, plan, label)
+    predicates, bindings = [], []
+    for column, value in zip(keys, parameters, strict=True):
+        if value is None:
+            predicates.append(f"{column} IS NULL")
+        else:
+            parameter = "system.main.make_timestamp(?)" if isinstance(value, _FirstDay) else "?"
+            predicates.append(f"{column} IS NOT DISTINCT FROM system.main.cast_to_type({parameter}, {column})")
+            bindings.append(_bind_value(value))
+    statement, repeats = _scan(plan, "WHERE " + " AND ".join(predicates), columns if sample_inputs else [],
+                               native_only=native_only, text_inputs=text_inputs, prefix=prefix, relations=relations)
+    stats = _trace_query(connection, statement, bindings * repeats, plan, label)
     source, unmatched, joined, *where = stats if plan.join_sql else (stats[0], 0, *stats)
     stages = [{
         "stage": "source",
@@ -398,33 +445,33 @@ def _trace_result(key, value, stages):
     source, output = stages[0]["after"], stages[-1]["after"]
     return {
         "status": "present" if output else "removed" if source else "source_absent",
-        "target": {"key": key, "value": _json(value)},
+        "target": {"key": _json(key), "value": _json(value)},
         "stages": stages,
         "output_rows": output,
     }
 
 
 def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False):
-    key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][1]
-    parameter = _key_parameter(connection, key_type, value)
+    _, types = _key_metadata(connection, plan, key_col)
+    parameters = _parameters(connection, types, value)
     if standalone and plan.order_start is not None:
         connection.execute(f"DESCRIBE {plan.statement_sql}")
-        _trace_query(connection, "SELECT ?", [_bind_value(parameter)], plan, bind_only=True)
+        _check_bindings(connection, parameters, plan)
         _evaluate_ordered_report(connection, plan.statement_sql)
-    return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
+    return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameters, prepared))
 
 
 @dataclass(frozen=True, slots=True)
 class _BoundChain:
-    steps: tuple[tuple[ChainStep, str], ...]
-    key_type: duckdb.sqltypes.DuckDBPyType
-    index: int
+    steps: tuple[tuple[ChainStep, tuple[str, ...]], ...]
+    types: tuple[duckdb.sqltypes.DuckDBPyType, ...]
+    indices: tuple[int, ...]
     width: int
     relations: tuple[str, ...]
     ordered_sql: str | None
 
 
-def _bind_chain(connection, steps, key, key_column=_key_column):
+def _bind_chain(connection, steps, key, key_column=_key_columns):
     """Track an unambiguous direct key through DuckDB's bound output names."""
     statement = None
     if any(step.query.order_start is not None for step in steps):
@@ -442,16 +489,18 @@ def _bind_chain(connection, steps, key, key_column=_key_column):
                 if len(source_names) != len(report):
                     raise ValueError("could not match source columns to the preceding CTE.")
                 # DuckDB may add suffixes to repeated names when binding a CTE as a table.
-                key_names = tuple(source_names[i] for i in indices)
-                key_col = f"{_quote(plan.base_alias)}.{_quote(key_names[0])}"
+                # Each component can have several surviving direct aliases.
+                aliases = [tuple(source_names[i] for i in group) for group in projections]
+                key_col = tuple(f"{_quote(plan.base_alias)}.{_quote(names[0])}" for names in aliases)
             else:
                 key_col = key_column(plan, key, source_names)
-                key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
-                key_names = (key_name,)
+                names, types = _key_metadata(connection, plan, key_col)
+                aliases = [(name,) for name in names]
             report = connection.execute(f"DESCRIBE {step.statement_sql}").fetchall()
-            indices = _projected_keys(plan, key_names, source_names, _columns(connection, plan.right_sql, prefix),
-                                      [column[0] for column in report])
-            if any(report[i][1] != str(key_type) for i in indices):
+            right = _columns(connection, plan.right_sql, prefix)
+            outputs = [column[0] for column in report]
+            projections = [_projected_keys(plan, names, source_names, right, outputs) for names in aliases]
+            if any(report[i][1] != str(kind) for group, kind in zip(projections, types, strict=True) for i in group):
                 raise UnsupportedSQLShape("requires the projected source key to keep its original type.",
                                           reason="key_projection")
         except ValueError as err:
@@ -467,25 +516,24 @@ def _bind_chain(connection, steps, key, key_column=_key_column):
         connection.execute(f"DESCRIBE {statement}")
     relations = tuple(name for step in steps for name in (step.name, step.query.base_name, step.query.right_name)
                       if name is not None)
-    return _BoundChain(tuple(bound), key_type, indices[0], len(report), relations, statement)
+    return _BoundChain(tuple(bound), types, tuple(group[0] for group in projections), len(report), relations, statement)
 
 
 def _prepare_chain_trace(connection, chain, *, sample_inputs=True):
-    return [_prepare_trace(connection, step.query, key_col, step.prefix_sql, sample_inputs=sample_inputs)
-            for step, key_col in chain.steps]
+    return [_prepare_trace(connection, step.query, step.prefix_sql, sample_inputs=sample_inputs)
+            for step, _ in chain.steps]
 
 
 def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
-    parameter = _key_parameter(connection, chain.key_type, value)
+    parameters = _parameters(connection, chain.types, value)
     if standalone and chain.ordered_sql is not None:
         # Match the first stage's parameter error before reading any report rows.
         first, _ = chain.steps[0]
-        _trace_query(connection, "SELECT ?", [_bind_value(parameter)], first.query,
-                     f"{_label(first.name)}: ", bind_only=True)
+        _check_bindings(connection, parameters, first.query, f"{_label(first.name)}: ")
         _evaluate_ordered_report(connection, chain.ordered_sql)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
-        run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql,
+        run = _trace_stages(connection, step.query, key_col, parameters, evidence, step.prefix_sql,
                             chain.relations, f"{_label(step.name)}: ")
         if stages:
             if run[0]["after"] != stages[-1]["after"]:
@@ -508,7 +556,7 @@ def _evaluate_ordered_report(connection, statement):
                      "It failed. Run the report or sqlwhy audit to see the cause.")
 
 
-def trace_row(connection, sql: str, key: str, value) -> dict:
+def trace_row(connection, sql: str, key: Key, value) -> dict:
     """Return source, join, and filter evidence for all rows with the source key.
 
     Use a DuckDB transaction if concurrent writes could change data between CTE steps.
@@ -519,6 +567,6 @@ def trace_row(connection, sql: str, key: str, value) -> dict:
         return _trace_chain(connection, chain, key, value, _prepare_chain_trace(connection, chain),
                             standalone=True)
     plan = parse_query(sql, connection=connection)
-    key_col = _key_column(plan, key)
+    key_col = _key_columns(plan, key, None if isinstance(key, str) else _columns(connection, plan.base_sql))
     connection.execute(f"EXPLAIN {plan.trace_sql}")
-    return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan, key_col), standalone=True)
+    return _trace(connection, plan, key, key_col, value, _prepare_trace(connection, plan), standalone=True)

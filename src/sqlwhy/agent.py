@@ -6,7 +6,7 @@ import duckdb
 
 from ._logging import suppress_sqlglot_logs
 from .audit import GROUP_SCOPE
-from .engine import _key_column
+from .engine import _key_columns, _parts
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
 from .query import UnsupportedSQLShape, _PlusMacroError, parse_query
@@ -33,7 +33,7 @@ _SHAPE_HINTS = {
     "distinct": "Cannot trace DISTINCT." + _DIFF_HINT,
     "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
     "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
-    "invalid_key": "Ask the owner for one existing source key column. Composite keys are unsupported.",
+    "invalid_key": "Ask the owner for distinct existing key columns on the leftmost source table.",
     "set_operation": "Ask the owner for a saved-output diff of the final result.",
     "multiple_joins": "Ask the owner to check one join per step.",
     "join_type": "Only inner and left joins are traceable." + _DIFF_HINT,
@@ -183,7 +183,7 @@ def _audit_hint(err, reason, args):
         # Check the whole shape, including CTEs and joins, without executing the report.
         try:
             plan = parse_query(args["sql"], before_group_by=True)
-            _key_column(plan, args["key"])
+            _key_columns(plan, args["key"])
         except ValueError:
             return _SHAPE_HINTS[reason]
         return _DETAIL_HINTS["eligible_group"]
@@ -210,17 +210,25 @@ def _execution_error(failure, limit, checks):
 
 def _agent_key(plan, key, source_names):
     try:
-        return _key_column(plan, key, source_names)
+        return _key_columns(plan, key, source_names)
     except ValueError as err:
-        raise UnsupportedSQLShape("Expected a single audit key.", reason="invalid_key") from err
+        raise UnsupportedSQLShape("Expected source key columns.", reason="invalid_key") from err
+
+
+def _validate_key(key):
+    try:
+        parts = _parts(key)
+    except ValueError as err:
+        raise UnsupportedSQLShape("Expected source key columns.", reason="invalid_key") from err
+    if not all(part.strip() for part in parts):
+        raise UnsupportedSQLShape("Expected source key columns.", reason="invalid_key")
 
 
 def _execute(checks, connect, limit):
     for name, kind, args in checks:
         if kind == "audit":
             try:
-                if not isinstance(args["key"], str) or not args["key"].strip():
-                    raise UnsupportedSQLShape("Expected a single audit key.", reason="invalid_key")
+                _validate_key(args["key"])
                 args["sql"] = load_sql(args["sql"])
                 args["_sample_inputs"] = False
                 args["_key_resolver"] = _agent_key
