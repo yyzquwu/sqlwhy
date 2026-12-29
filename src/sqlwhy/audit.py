@@ -18,6 +18,15 @@ def _check_types(types, label=""):
 
 
 def _sample_sql(keys, types):
+    # Keep the single-key aggregation and its projection identical to the scalar plan.
+    if len(keys) == 1:
+        kind = types[0].id
+        sample = "k"
+        if kind == "varchar":
+            sample = "system.main.decode(system.main.min(system.main.encode(k)) FILTER (WHERE is_source))"
+        display = _temporal_sql("sample_value", kind) if kind in ("date", "timestamp") else "sample_value"
+        return f"{sample} AS sample_value,", display
+
     # For collated strings choose one actual source spelling for the whole tuple.
     # Independent minima could construct a combination that never occurred.
     text = [k for k, kind in zip(keys, types, strict=True) if kind.id == "varchar"]
@@ -36,8 +45,7 @@ def _sample_sql(keys, types):
             parts.append(_temporal_sql(k, kind.id))
         else:
             parts.append(k)
-    display = parts[0] if len(parts) == 1 else f"system.main.row({', '.join(parts)})"
-    return sample, display
+    return sample, f"system.main.row({', '.join(parts)})"
 
 
 def _audit_sql(plan, key_col, indices, width, types, statement_sql=None, relations=()):
@@ -45,7 +53,7 @@ def _audit_sql(plan, key_col, indices, width, types, statement_sql=None, relatio
     counts = _cte_name("counts", plan, relations)
     totals = _cte_name("totals", plan, relations)
     columns = ", ".join(f"c{i}" for i in range(width))
-    keys = [f"k{i}" for i in range(len(types))]
+    keys = ["k"] if len(types) == 1 else [f"k{i}" for i in range(len(types))]
     group = ", ".join(keys)
     order = ", ".join(f"{k} ASC NULLS FIRST" for k in keys)
     source = ", ".join(f"{col} AS {k}" for col, k in zip(key_col, keys, strict=True))
