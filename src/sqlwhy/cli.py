@@ -269,13 +269,16 @@ def _show_diff(result):
 
 def _cli_error(parser, err):
     msg = str(err)
-    if isinstance(err, UnsupportedSQLShape) and err._hint != "missing_condition":
+    # A broken join or a wrong flag needs a correction, not a comparison.
+    wrong_input = getattr(err, "_hint", None) in ("missing_condition", "using", "using_syntax") or (
+        getattr(err, "_hint", None) == "no_group" and err.reason == "group_by")
+    if isinstance(err, UnsupportedSQLShape) and not wrong_input:
         command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
         if err.reason == "distinct":
             command = f"Compare a measure:\n{command} --value MEASURE\nOnly key columns:\n{command}"
         else:
             command += " --value MEASURE"
-        msg += ("\n\nCompare saved outputs with diff. This needs no change of the report. "
+        msg += ("\n\nIf DuckDB can run the report, compare saved outputs with diff without changing it. "
                 "Save both outputs as tables or views. "
                 f"{_DIFF_GUIDE}\n{command}\n"
                 "Report an unsupported SQL shape at "

@@ -210,7 +210,7 @@ def test_grouped_mixed_join_recovery(inputs, capsys):
                                   "JOIN orders q ON o.id=q.id GROUP BY id")
     err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", "--before-group-by", *inputs], capsys)
     assert "Mixed ON and USING" in err and "one join per CTE" not in err
-    assert "Compare saved outputs with diff" in err
+    assert "compare saved outputs with diff" in err
 
 
 @pytest.mark.parametrize("sql, reason", [
@@ -242,13 +242,24 @@ def test_diff_without_changing_report(tmp_path, monkeypatch, capsys, sql, reason
     with pytest.raises(CheckError) as failure:
         run_checks("sqlwhy.toml", ["Report grain"])
     assert failure.value.reason == reason
-    assert "Compare saved outputs with diff" in err
+    assert "compare saved outputs with diff" in err
     assert "Ask the owner for a saved-output diff" in failure.value.hint
     if "JOIN" in sql:
         assert "qualify the column" not in err + failure.value.hint
     for unsafe in ("unqualified names", "join the two", "move", "expand", "one join per CTE",
                    "give a direct key", "ask the owner for a direct", "ask the owner for a plain"):
         assert unsafe.lower() not in (err + failure.value.hint).lower()
+
+
+@pytest.mark.parametrize("sql, flags, advice", [
+    ("SELECT id FROM orders JOIN orders p USING (missing)", [], "USING names"),
+    ("SELECT id FROM orders JOIN orders p USING ()", [], "USING (k)"),
+    ("SELECT id FROM orders", ["--before-group-by"], "GROUP BY"),
+])
+def test_wrong_input_gets_only_a_correction(inputs, capsys, sql, flags, advice):
+    Path("report.sql").write_text(sql)
+    err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", *flags, *inputs], capsys)
+    assert advice in err and "diff" not in err
 
 
 def test_unknown_key_correction(inputs, capsys):
