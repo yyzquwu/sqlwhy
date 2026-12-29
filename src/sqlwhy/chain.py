@@ -108,7 +108,7 @@ def _plan(sql, spans, names, connection):
             physical = q.base_qualified or base not in names
             if not physical and (previous is None or (step.name and base == step.name.translate(_FOLD))):
                 raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}. Qualify the physical table.",
-                                          reason="cte", _hint="qualify")
+                                          reason="cte", _hint="cte_table")
             if index == 1 and physical and len(spans) >= 4 and _is_import(steps[0].query) and _is_import(q):
                 for i, item in enumerate((steps[0], step)):
                     name = item.name.translate(_FOLD)

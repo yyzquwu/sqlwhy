@@ -173,6 +173,11 @@ def _unparen(node):
 
 
 _ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
+_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. "
+             "Compare saved outputs with diff without rewriting the report.")
+_KEEP_COLUMNS = "Keep every column needed by later joins under a unique name."
+_WHERE_ALIAS = ("A name in WHERE matches a SELECT alias. If the name is both a column and an alias, "
+                "qualify the column in WHERE. For an alias alone, expand it down to source columns.")
 
 
 def _check_on(node):
@@ -286,11 +291,16 @@ def _join_kind(join, reason):
                                   _hint="natural" if join.method == "NATURAL" else "join_type")
     if _extra(join, {"this", "side", "kind", "on", "using"}):
         raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason=reason, _hint="join_type")
-    if (join.side, join.kind) in {("", ""), ("", "INNER")}:
+    # A single comma must reach the right-hand source and alias checks first.
+    kind = join.kind
+    if (reason == "multiple_joins" and not kind and not join.side
+            and not join.args.get("on") and not join.args.get("using")):
+        kind = "CROSS"
+    if (join.side, kind) in {("", ""), ("", "INNER")}:
         return "inner"
-    if (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
+    if (join.side, kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
         return "left"
-    name = " ".join(part for part in (join.side, join.kind, "JOIN") if part)
+    name = " ".join(part for part in (join.side, kind, "JOIN") if part)
     raise UnsupportedSQLShape(f"{name} is unsupported. Only INNER JOIN and LEFT JOIN are supported",
                               reason=reason, _hint="right" if join.side == "RIGHT" else "join_type")
 
@@ -303,6 +313,36 @@ def _bind_using(connection, plan, prefix):
     except duckdb.BinderException as err:
         raise UnsupportedSQLShape(f"{err} Check the USING names and comparison types on both sides.",
                                   reason="join_condition", _hint="using") from err
+
+
+def _identity_alias(expressions, name, tokens):
+    column = expressions[0]
+    if len(expressions) != 1 or not _column(column) or column.name.translate(_FOLD) != name:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
+    # SQLGlot drops unary +, including inside parentheses.
+    start = column.parts[0].meta["start"]
+    previous = next(t for t in reversed(tokens) if t.start < start and t.token_type != TT.L_PAREN)
+    if previous.token_type == TT.PLUS:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
+    return column
+
+
+def _check_where_aliases(connection, prefix, plan, columns, table_names):
+    # Bind without SELECT aliases. DuckDB accepts the projected column grouped by
+    # the bare name only when both bind to the same column, even across USING.
+    source = f"FROM {plan.base_sql} {plan.join_sql or ''}"
+    try:
+        # A bare table alias can also bind to the entire row as a STRUCT.
+        possible_rows = table_names.intersection(c.name.translate(_FOLD) for c in columns)
+        if possible_rows:
+            fields = connection.execute(f"DESCRIBE {prefix}SELECT * {source}").fetchall()
+            if possible_rows.difference(row[0].translate(_FOLD) for row in fields):
+                raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
+        for column in columns:
+            connection.execute(f"DESCRIBE {prefix}SELECT {_render(column)} "
+                               f"{source} GROUP BY {_render(column.this)}")
+    except duckdb.Error:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias") from None
 
 
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
@@ -338,6 +378,13 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     allowed.update({"group", "having"} if before_group_by else {"order"})
     extra = _extra(stmt, allowed)
     if extra:
+        if extra == "QUALIFY":
+            grouped = before_group_by and stmt.args.get("group")
+            boundary = "GROUP BY" if grouped else "window functions"
+            flag = " without --before-group-by" if before_group_by else ""
+            advice = f"Check a separate query before {boundary}{flag}."
+            raise UnsupportedSQLShape(f"QUALIFY is unsupported. {advice} This checks input rows only, not ranks.",
+                                      _hint="qualify_group" if grouped else "qualify")
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         hint = "limit" if limited else None
@@ -359,15 +406,20 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         join_reason = "multiple_joins"
     if any(join.args.get("using") == [] for join in joins):
         raise _using_syntax(join_reason)
+    start = _after_table(base, tokens)
+    # SQLGlot turns a bare JOIN without a condition into CROSS JOIN.
+    if len(joins) == 1 and joins[0].kind == "CROSS" and tokens[start].token_type == TT.JOIN:
+        raise UnsupportedSQLShape("JOIN needs ON or USING.", reason=join_reason, _hint="missing_condition")
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
-        raise UnsupportedSQLShape("Use one JOIN per CTE for ON conditions.", reason="multiple_joins")
+        split = ("Alternatively, check a separate ungrouped query with one join per CTE without --before-group-by."
+                 if before_group_by else "Alternatively, put one join per CTE.")
+        raise UnsupportedSQLShape(f"{_ON_LIMIT} {split} {_KEEP_COLUMNS}", reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         advice = ("Diff saved totals, or check a separate ungrouped query with one join per CTE without --before-group-by."
                   if before_group_by else "Use one join per CTE.")
         raise UnsupportedSQLShape(f"Mixed joins can leave ambiguous USING columns. {advice}",
                                   reason="multiple_joins", _hint="mixed")
-    start = _after_table(base, tokens)
     parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
     for join, kind in zip(joins, kinds, strict=True):
@@ -380,18 +432,21 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
             step, start = _using_join(join, right, kind, tokens, start, sql)
             parsed.append(step)
             continue
-        start = _after_table(right, tokens)
         if join.args.get("on") is None:
+            if tokens[start].token_type == TT.COMMA:
+                raise UnsupportedSQLShape("CROSS JOIN is unsupported. Only INNER JOIN and LEFT JOIN are supported",
+                                          reason="join_type")
             raise UnsupportedSQLShape(_ON_ERROR, reason="join_type")
+        start = _after_table(right, tokens)
         _check_on(join.args["on"])
 
     if not stmt.expressions:
         raise ValueError("SELECT must have a projection")
-    aliases = set()
+    aliases = {}
     for proj in stmt.expressions:
         expr = proj
         if isinstance(proj, exp.Alias):
-            aliases.add(proj.alias.translate(_FOLD))
+            aliases.setdefault(proj.alias.translate(_FOLD), []).append(_unparen(proj.this))
             expr = proj.this
         if before_group_by:
             continue  # Already validated. Keep aliases for the WHERE guard.
@@ -406,11 +461,12 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
 
     where = stmt.args.get("where")
     where_columns = ()
+    identities = []
     if where:
         _scalar(where.this, "WHERE", sql)
         cols = list(where.find_all(exp.Column, bfs=False))
-        if any(not c.table and c.name.translate(_FOLD) in aliases for c in cols):
-            raise UnsupportedSQLShape("WHERE may not reference an unqualified SELECT alias")
+        for name in {c.name.translate(_FOLD) for c in cols if not c.table} & aliases.keys():
+            identities.append(_identity_alias(aliases[name], name, tokens))
         where_columns = tuple(dict.fromkeys(map(_render, cols)))
 
     order = stmt.args.get("order")
@@ -456,6 +512,12 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         where_sql=where_sql, where_columns=where_columns, where_expr=where.this if where else None,
         base_qualified=len(base.parts) > 1,
     )
+    # The agent's GROUP BY eligibility probe cannot verify these bindings.
+    if identities and before_group_by and connection is None:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
+    # Ordered traces reparse the already bound query without a connection.
+    if identities and connection is not None:
+        _check_where_aliases(connection, prefix, plan, identities, names)
     if not defer_using:
         _bind_using(connection, plan, prefix)
     return plan

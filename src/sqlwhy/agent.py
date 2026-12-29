@@ -10,7 +10,7 @@ from .diff import _diff_scope
 from .engine import _key_columns, _parts
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
-from .query import UnsupportedSQLShape, _PlusMacroError, parse_query
+from .query import UnsupportedSQLShape, _KEEP_COLUMNS, _PlusMacroError, parse_query
 
 MAX_CHECKS = 32
 MAX_NAME = 128
@@ -22,11 +22,15 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
          "decreased_keys", "modified_keys", "changed_keys")
 
 _DIFF_HINT = "Ask the owner for {diff}."
+_WINDOW_HINT = "Ask the owner for a separate query before window functions. Check its rows only, not ranks."
 _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs (TOML array for multiple columns). '
                 'Nothing besides the key? Compare keys only. In value = "MEASURE", '
                 'replace MEASURE with each relevant total or column, one check each. '
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
+    "qualify": "QUALIFY refused. " + _WINDOW_HINT,
+    "where_alias": ("Column and alias? Ask the owner to qualify the column in WHERE. "
+                    "Alias only? Expand down to source columns."),
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
     "eligible_group": "Ask the owner to set before_group_by = true with an existing source key. Input rows only, not totals.",
@@ -35,9 +39,10 @@ _DETAIL_HINTS = {
     "using_syntax": "Ask the owner for parenthesized column names, for example USING (k).",
     "using": "Ask the owner to check that each USING name exists unambiguously on both sides with comparable types.",
     "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
+    "missing_condition": "Ask the owner for a JOIN with ON or USING.",
     "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
     "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
-    "qualify": "Ask the owner for a schema-qualified table name when a physical table shares a CTE name.",
+    "cte_table": "Ask the owner for a schema-qualified table name when a physical table shares a CTE name.",
     "alias": "Ask the owner to choose table aliases that do not hide other CTE names.",
     "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
     "plus": _PlusMacroError.message + " " + _DIFF_HINT,
@@ -45,10 +50,10 @@ _DETAIL_HINTS = {
 _SHAPE_HINTS = {
     "distinct": "Cannot trace DISTINCT. " + _DIFF_HINT,
     "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
-    "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
+    "window_function": _WINDOW_HINT,
     "invalid_key": "Ask the owner for distinct existing key columns on the leftmost source table.",
     "set_operation": _DIFF_HINT,
-    "multiple_joins": "Ask the owner to check one join per step.",
+    "multiple_joins": "One ON join per SELECT is supported. No SQL edits needed for diff. " + _DIFF_HINT,
     "join_type": _DETAIL_HINTS["join_type"],
     "join_condition": "Joins require ON column equalities or USING with shared names. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
@@ -60,9 +65,10 @@ _SHAPE_HINTS = {
 }
 _INPUT_HINTS = {
     "cte": "Input audits require a single SELECT without WITH. For ungrouped reports omit before_group_by.",
+    "qualify": ("QUALIFY refused. Ask the owner for a query before window functions without before_group_by. "
+                "Rows only, not ranks."),
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
-    "multiple_joins": "Ask the owner to check one join per step without before_group_by.",
     "mixed": "Ask the owner for a separate ungrouped query with one join per CTE without before_group_by.",
 }
 
@@ -197,8 +203,14 @@ def run_checks(project, names=None, *, limit=3) -> dict:
 
 def _audit_hint(err, reason, args):
     detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
+    if reason == "multiple_joins" and not detail:
+        split = ("a separate ungrouped query with one join per CTE without before_group_by"
+                 if args.get("before_group_by") else "one join per CTE")
+        return f"{_SHAPE_HINTS[reason]} Alternatively, ask the owner for {split}. {_KEEP_COLUMNS}"
     hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
     if args.get("before_group_by"):
+        if detail == "qualify_group":
+            return "Cannot trace QUALIFY. " + _INPUT_HINTS["window_function"]
         return _INPUT_HINTS.get(detail or reason, hint)
     if reason == "group_by" and "sql" in args:
         # Check the whole shape, including CTEs and joins, without executing the report.
@@ -224,7 +236,7 @@ def _execution_error(failure, limit, checks):
         args = next((params for name, _, params in checks if name == failed_name), {})
         hint = _audit_hint(err, reason, args)
         grouped = reason == "group_by" or args.get("before_group_by")
-        if grouped and err._hint != "no_group" and _DIFF_HINT not in hint:
+        if grouped and err._hint not in ("no_group", "missing_condition") and _DIFF_HINT not in hint:
             hint = _DIFF_HINT + " " + hint
         hint = hint.format(diff=_DIFF_ACTION)
     else:

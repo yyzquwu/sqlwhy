@@ -7,6 +7,20 @@ import pytest
 from sqlwhy.query import UnsupportedSQLShape, parse_query
 
 
+def test_where_alias_must_bind_to_the_same_column():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t(id INT, k INT)")
+        con.execute("CREATE TABLE u(id INT, k INT)")
+        con.execute("CREATE TABLE v(k INT)")
+        parse_query("SELECT id AS id FROM t WHERE id > 1", connection=con)
+        parse_query("SELECT t.id AS ID FROM t LEFT JOIN u USING(id) WHERE id > 1", connection=con)
+        for body in ("u.id AS id FROM t LEFT JOIN u USING(id)",
+                     "t.id AS id FROM t JOIN u ON t.k = u.k",
+                     "id AS id, k AS ID FROM t", "+id AS id FROM t", "id AS id FROM v id"):
+            with pytest.raises(UnsupportedSQLShape, match="both a column and an alias"):
+                parse_query(f"SELECT {body} WHERE id > 1", connection=con)
+
+
 def test_plain_select_and_trailing_comment():
     sql = """-- report
     SELECT * FROM main."Order Detail" AS "order ""row"
@@ -82,7 +96,9 @@ def test_predicate_retains_duckdb_list_membership_and_comments():
     ("SELECT * FROM t NATURAL JOIN u", "NATURAL"),
     ("SELECT * FROM t LEFT JOIN u USING (t.id)", "USING"),
     ("SELECT * FROM t RIGHT JOIN u ON t.id = u.id", "INNER JOIN and LEFT JOIN"),
-    ("SELECT * FROM t, u", "JOIN ON"),
+    ("SELECT * FROM t, u", "CROSS JOIN is unsupported. Only INNER JOIN and LEFT JOIN are supported"),
+    ("SELECT * FROM t, u, v", "CROSS JOIN"),
+    ("SELECT * FROM t JOIN u ON t.id=u.id, v", "CROSS JOIN"),
     ("SELECT * FROM t JOIN u ON t.id >= u.id", "equality"),
     ("SELECT * FROM t JOIN u ON t.id = 1", "two columns"),
     ("SELECT * FROM t JOIN u ON t.id = u.id JOIN v ON t.id = v.id", "one JOIN"),
