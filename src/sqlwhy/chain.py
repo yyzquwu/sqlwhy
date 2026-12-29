@@ -1,6 +1,6 @@
-"""Plan a linear chain of ordinary DuckDB SELECTs without rewriting them."""
+"""Follow the audited rows through ordinary DuckDB SELECTs without rewriting them."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 from sqlglot.errors import TokenError
@@ -16,6 +16,7 @@ class ChainStep:
     _sql: str
     _prefix_end: int
     _start: int
+    lookup_base: str | None = None
 
     @property
     def prefix_sql(self) -> str:
@@ -30,12 +31,15 @@ def _label(name):
     return "Final SELECT" if name is None else f"CTE {name!r}"
 
 
-def _step(sql, start, end, prefix_end, name, connection, check_plus):
+def _step(sql, start, end, prefix_end, name, connection, check_plus, *, imports=False):
     try:
         prefix = sql[:prefix_end] + "\n" if prefix_end else ""
         query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus,
                             defer_using=True)
     except ValueError as err:
+        if imports:
+            # 2.4.0 refused the second independent import with reason cte.
+            raise UnsupportedSQLShape(f"{_label(name)}: {err}", reason="cte") from err
         raise _with_context(err, f"{_label(name)}: {err}") from err
     return ChainStep(name, query, sql, prefix_end, start)
 
@@ -67,13 +71,50 @@ def _body_end(tokens, start, name):
     raise ValueError(f"{_label(name)}: missing closing parenthesis")
 
 
+def _is_import(step, names):
+    query = step.query
+    return (query.base_name.translate(_FOLD) not in names
+            and query.base_alias.translate(_FOLD) not in names - {step.name.translate(_FOLD)}
+            and not query.joins
+            and query.where_sql is None and query.order_start is None)
+
+
+def _predecessor_error(step, previous):
+    return UnsupportedSQLShape(
+        f"{_label(step.name)}: FROM must reference preceding CTE {previous!r}, got {step.query.base_sql}",
+        reason="cte",
+    )
+
+
+def _join_imports(first, second, joined, names):
+    # Keep both declarations in the original prefix, but follow only the
+    # left input for source counts, key propagation and example traces.
+    query = joined.query
+    source, lookup = first, second
+    if query.base_name.translate(_FOLD) == second.name.translate(_FOLD):
+        source, lookup = second, first
+    left, right = source.name.translate(_FOLD), lookup.name.translate(_FOLD)
+    if (query.base_qualified or query.base_name.translate(_FOLD) != left
+            or len(query.joins) != 1 or query.right_qualified
+            or query.right_name.translate(_FOLD) != right
+            or query.base_alias.translate(_FOLD) in names - {left}
+            or query.right_alias.translate(_FOLD) in names - {right}):
+        raise _predecessor_error(second, first.name)
+    return source, replace(joined, lookup_base=lookup.query.base_name)
+
+
 def _plan(sql, spans, names, connection):
     steps = []
     previous = None
     # Share a successful catalog check only within this report.
     check_plus = cache(_check_plus_macro)
-    for span in spans:
-        step = _step(sql, *span, connection, check_plus)
+    imports = False
+    for index, span in enumerate(spans):
+        step = _step(sql, *span, connection, check_plus, imports=imports)
+        if imports and index == 2:
+            steps = list(_join_imports(*steps, step, names))
+            previous = step.name
+            continue
         q = step.query
         label = _label(step.name)
         base = q.base_name.translate(_FOLD)
@@ -82,8 +123,10 @@ def _plan(sql, spans, names, connection):
                 raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}. Qualify the physical table.",
                                           reason="cte")
         elif q.base_qualified or base != previous.translate(_FOLD):
-            raise UnsupportedSQLShape(f"{label}: FROM must reference preceding CTE {previous!r}, got {q.base_sql}",
-                                      reason="cte")
+            if index == 1 and len(spans) >= 4 and _is_import(steps[0], names) and _is_import(step, names):
+                imports = True
+            else:
+                raise _predecessor_error(step, previous)
         for join in q.joins:
             if join.right_qualified or join.right_name.translate(_FOLD) not in names:
                 continue
@@ -95,7 +138,7 @@ def _plan(sql, spans, names, connection):
 
 
 def parse_chain(sql: str, *, connection=None) -> tuple[ChainStep, ...] | None:
-    """Validate every SELECT and return ordered CTE steps followed by the final SELECT."""
+    """Validate every SELECT and return the audited path through the final SELECT."""
     try:
         tokens = _DUCKDB.tokenize(sql)
     except TokenError as e:

@@ -326,6 +326,8 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     if isinstance(stmt, exp.SetOperation):
         raise UnsupportedSQLShape("SELECT set operations are unsupported", reason="set_operation")
     if isinstance(stmt, exp.Select) and stmt.args.get("with_"):
+        if before_group_by:
+            raise UnsupportedSQLShape("--before-group-by requires a single SELECT without WITH.", reason="cte")
         raise UnsupportedSQLShape("SELECT WITH clauses are unsupported", reason="cte")
     if not isinstance(stmt, exp.Select):
         error_type = UnsupportedSQLShape if isinstance(stmt, (exp.Query, exp.Values)) else ValueError

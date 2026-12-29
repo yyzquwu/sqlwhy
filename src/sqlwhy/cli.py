@@ -237,10 +237,12 @@ def _show_audit(result):
         print(f"\n{_display(target['key'])} = {_literal(target['value'])}  [expected {expected}, got {trace['output_rows']}]")
         if source["after"] != expected:
             print(f"  {_clause(source)}  [source count already differs: {source['after']}]")
+        elif stages and "lookup_cte" in stages[0]:
+            print(f"  {_clause(source)}  [source rows: {source['after']}]")
         for stage in stages:
             detail = ""
             if stage["before"] == stage["after"]:
-                if not stage.get("removed_source_rows"):
+                if not stage.get("removed_source_rows") and "lookup_cte" not in stage:
                     continue
                 detail = f"  {stage['detail']}"
             if truth := stage.get("truth_counts"):

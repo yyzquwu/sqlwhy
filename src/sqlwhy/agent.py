@@ -57,6 +57,7 @@ _SHAPE_HINTS = {
     "other": "Cannot trace this query shape. " + _DIFF_HINT,
 }
 _INPUT_HINTS = {
+    "cte": "Input audits require a single SELECT without WITH. For ungrouped reports omit before_group_by.",
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
     "multiple_joins": "Ask the owner to check one join per step without before_group_by.",

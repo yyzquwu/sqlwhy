@@ -519,6 +519,8 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
             message = str(err)
             if message.startswith("Audit "):
                 message = "This step " + message.removeprefix("Audit ")
+            if steps[1].lookup_base is not None:
+                raise UnsupportedSQLShape(f"{_label(step.name)}: {message}", reason="cte") from err
             raise _with_context(err, f"{_label(step.name)}: {message}") from err
         except (duckdb.BinderException, duckdb.CatalogException, duckdb.ParserException) as err:
             raise type(err)(f"{_label(step.name)}: {err}") from err
@@ -528,7 +530,7 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
         connection.execute(f"DESCRIBE {statement}")
     relations = tuple(
         name for step in steps
-        for name in (step.name, step.query.base_name, *(join.right_name for join in step.query.joins))
+        for name in (step.name, step.lookup_base, step.query.base_name, *(join.right_name for join in step.query.joins))
         if name is not None
     )
     return _BoundChain(tuple(bound), types, tuple(group[0] for group in projections), len(report), relations, statement)
@@ -554,6 +556,8 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
             if run[0]["after"] != stages[-1]["after"]:
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")
             run = run[1:]
+        if step.lookup_base is not None:
+            run[0]["lookup_cte"] = step.query.right_name
         stages.extend({**stage, "cte": step.name} for stage in run)
     return _trace_result(key, value, stages)
 
