@@ -297,7 +297,15 @@ def _temporal_parameter(key_type, value):
 def _key_parameter(connection, key_type, value):
     """Reject loss of precision before casting a trace target to the key type."""
     if key_type.id in ("date", "timestamp"):
-        return _temporal_parameter(key_type, value)
+        parameter = _temporal_parameter(key_type, value)
+        # Validate independently of the scan, even when a filter skips every row.
+        if isinstance(parameter, str):
+            invalid = connection.execute(f"SELECT TRY_CAST(? AS {key_type}) IS NULL", [parameter]).fetchone()[0]
+            if invalid:
+                raise duckdb.ConversionException(
+                    f"Trace target cannot be converted to {key_type}. Check that the target fits the key type."
+                )
+        return parameter
     if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
         return value
     target = value.object if isinstance(value, duckdb.Value) else value
@@ -399,8 +407,11 @@ def _trace(connection, plan, key, key_col, value, prepared, *, standalone=False)
     if standalone and plan.order_start is not None:
         connection.execute(f"DESCRIBE {plan.statement_sql}")
         _trace_query(connection, "SELECT ?", [_bind_value(parameter)], plan, bind_only=True)
-        _evaluate_ordered_report(connection, plan.statement_sql)
-    return _trace_result(key, value, _trace_stages(connection, plan, key_col, parameter, prepared))
+        _evaluate_report(connection, plan.statement_sql, ordered=True)
+    stages = _trace_stages(connection, plan, key_col, parameter, prepared)
+    if standalone and plan.order_start is None:
+        _evaluate_report(connection, plan.statement_sql)
+    return _trace_result(key, value, stages)
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,7 +431,8 @@ def _bind_chain(connection, steps, key):
         statement = steps[-1].statement_sql
         # A sort in any earlier CTE can force unrelated rows to be evaluated
         # when a later stage runs in isolation. Audit examples use this plan too.
-        steps = parse_chain(trace_sql(steps), connection=connection)
+        # Only sorts were removed. All operators were checked on the original SQL.
+        steps = parse_chain(trace_sql(steps))
     bound = []
     for step in steps:
         plan, prefix = step.query, step.prefix_sql
@@ -470,7 +482,7 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
         first, _ = chain.steps[0]
         _trace_query(connection, "SELECT ?", [_bind_value(parameter)], first.query,
                      f"{_label(first.name)}: ", bind_only=True)
-        _evaluate_ordered_report(connection, chain.ordered_sql)
+        _evaluate_report(connection, chain.ordered_sql, ordered=True)
     stages = []
     for (step, key_col), evidence in zip(chain.steps, prepared, strict=True):
         run = _trace_stages(connection, step.query, key_col, parameter, evidence, step.prefix_sql,
@@ -480,18 +492,22 @@ def _trace_chain(connection, chain, key, value, prepared, *, standalone=False):
                 raise ValueError(f"{_label(step.name)}: source count could not be matched to the previous step.")
             run = run[1:]
         stages.extend({**stage, "cte": step.name} for stage in run)
+    if standalone and chain.ordered_sql is None:
+        _evaluate_report(connection, chain.steps[-1][0].statement_sql)
     return _trace_result(key, value, stages)
 
 
-def _evaluate_ordered_report(connection, statement):
-    # An alias, position or ALL can force a fallible projection on another key.
-    # Evaluate the original report before tracing just the requested key.
+def _evaluate_report(connection, statement, *, ordered=False):
+    # The key filter can hide failures on other rows. Count every output
+    # column so DuckDB also evaluates fallible SELECT expressions.
     try:
         connection.execute(f"SELECT system.main.count(COLUMNS(*)) FROM ({statement}\n) AS report").fetchone()
         return
     except duckdb.Error as err:
         error_type = type(err)
     # Raise outside the handler so even __context__ cannot reveal another row.
+    if not ordered:
+        raise error_type("The full report failed. Run the report or sqlwhy audit to see the cause.")
     raise error_type("The whole ordered report must run before one key can be traced. "
                      "It failed. Run the report or sqlwhy audit to see the cause.")
 

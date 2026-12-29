@@ -88,6 +88,9 @@ def test_seeded_stage_sql_matches_after_full_evaluation(monkeypatch):
             assert execute(con, ordered).fetchall() == execute(con, plain).fetchall() == [(1,)]
             calls.clear()
             expected = trace_row(con, plain, "id", 1)
+            evaluation, args = calls.pop()
+            assert evaluation.startswith("SELECT system.main.count(COLUMNS(*)) FROM (")
+            assert "ORDER /* ) */ BY" not in evaluation and not args
             stages = calls.copy()
             calls.clear()
             assert trace_row(con, ordered, "id", 1) == expected

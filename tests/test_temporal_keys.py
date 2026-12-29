@@ -283,7 +283,8 @@ def test_first_day_target_preserves_transaction(con, chain, ordered):
         with pytest.raises(duckdb.ConversionException, match="whole ordered report"):
             trace_row(con, sql, "k", minimum)
     else:
-        assert trace_row(con, sql, "k", minimum)["output_rows"] == 1
+        with pytest.raises(duckdb.ConversionException, match="full report failed"):
+            trace_row(con, sql, "k", minimum)
     con.execute("ROLLBACK")
     con.execute("UPDATE t SET s = '1'")
     assert trace_row(con, sql, "k", minimum)["output_rows"] == 1

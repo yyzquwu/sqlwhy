@@ -160,7 +160,17 @@ def _check_order(order, sql):
         raise UnsupportedSQLShape("ORDER BY requires columns, aliases, positions or ALL", reason="expression")
 
 
-def parse_query(sql: str, *, connection=None, prefix="") -> Query:
+def _check_plus_macro(connection):
+    # SQLGlot erases unary +, so the AST can mistake a macro call for a direct key.
+    # Check all attached catalogs, including temporary macros and overloads.
+    if connection.execute("""
+        SELECT 1 FROM system.main.duckdb_functions()
+        WHERE function_name = '+' AND function_type = 'macro' LIMIT 1
+    """).fetchone():
+        raise _PlusMacroError(_PlusMacroError.message, reason="expression")
+
+
+def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro) -> Query:
     """Extract one SELECT while preserving the original ON and WHERE semantics."""
     try:
         tokens = _DUCKDB.tokenize(sql)
@@ -174,14 +184,8 @@ def parse_query(sql: str, *, connection=None, prefix="") -> Query:
     except TokenError as e:
         raise ValueError(f"Invalid DuckDB SQL: {e}") from e
 
-    # SQLGlot erases unary +, so the AST can mistake a macro call for a direct key.
-    # Check all attached catalogs, including temporary macros and overloads.
     if connection is not None and any(t.token_type == TT.PLUS for t in tokens):
-        if connection.execute("""
-            SELECT 1 FROM system.main.duckdb_functions()
-            WHERE function_name = '+' AND function_type = 'macro' LIMIT 1
-        """).fetchone():
-            raise _PlusMacroError(_PlusMacroError.message, reason="expression")
+        check_plus(connection)
 
     if isinstance(stmt, exp.SetOperation):
         raise UnsupportedSQLShape("SELECT set operations are unsupported", reason="set_operation")
