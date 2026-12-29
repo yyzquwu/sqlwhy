@@ -4,6 +4,7 @@ from dataclasses import FrozenInstanceError
 import duckdb
 import pytest
 
+from sqlwhy import audit_rows
 from sqlwhy.query import UnsupportedSQLShape, parse_query
 
 
@@ -37,6 +38,14 @@ def test_plain_select_and_trailing_comment():
     assert query.where_columns == ('"order ""row"."Item ID"',)
     with pytest.raises(FrozenInstanceError):
         query.base_name = "different"
+
+
+@pytest.mark.parametrize("first, step", [("SELECT id, missing FROM t", "'a'"), ("SELECT id FROM t ORDER BY 2", "ORDER")])
+def test_alias_check_does_not_hide_an_earlier_error(first, step):
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t AS SELECT 1 AS id")
+        with pytest.raises(duckdb.BinderException, match=step):
+            audit_rows(con, f"WITH a AS ({first}) SELECT id AS id FROM a WHERE id > 0", "id", expected_rows=1)
 
 
 @pytest.mark.parametrize(("syntax", "kind"), [

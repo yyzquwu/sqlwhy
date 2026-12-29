@@ -285,6 +285,19 @@ def _using_join(join, right, kind, tokens, start, sql):
                 len(right.parts) > 1, condition, using), end + 1
 
 
+def _lacks_condition(join, tokens):
+    if join.method or join.args.get("on") or join.args.get("using") is not None:
+        return False
+    if join.kind != "CROSS":
+        return bool(join.side or join.kind) and join.kind in {"", "INNER", "OUTER"}
+    # SQLGlot turns a bare JOIN without a condition into CROSS JOIN.
+    if not isinstance(join.this, exp.Table) or not isinstance(join.this.parts[0], exp.Identifier):
+        return False
+    first = join.this.parts[0].meta["start"]
+    before = [t.token_type for t in tokens if t.start < first][-2:]
+    return before[-1] == TT.JOIN and before[0] != TT.CROSS
+
+
 def _join_kind(join, reason):
     if join.method:
         raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason=reason,
@@ -342,6 +355,10 @@ def _check_where_aliases(connection, prefix, plan, columns, table_names):
             connection.execute(f"DESCRIBE {prefix}SELECT {_render(column)} "
                                f"{source} GROUP BY {_render(column.this)}")
     except duckdb.Error:
+        try:
+            connection.execute(f"DESCRIBE {prefix}SELECT 1 {source}")
+        except duckdb.Error:
+            return  # An earlier step or this join is wrong. Binding the report names it.
         raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias") from None
 
 
@@ -407,8 +424,8 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     if any(join.args.get("using") == [] for join in joins):
         raise _using_syntax(join_reason)
     start = _after_table(base, tokens)
-    # SQLGlot turns a bare JOIN without a condition into CROSS JOIN.
-    if len(joins) == 1 and joins[0].kind == "CROSS" and tokens[start].token_type == TT.JOIN:
+    # A single LEFT or INNER JOIN must reach the right-hand source checks first.
+    if any(_lacks_condition(join, tokens) and (len(joins) > 1 or join.kind == "CROSS") for join in joins):
         raise UnsupportedSQLShape("JOIN needs ON or USING.", reason=join_reason, _hint="missing_condition")
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
