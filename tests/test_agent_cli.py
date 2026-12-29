@@ -38,8 +38,13 @@ class AgentCliTests(unittest.TestCase):
 
         for reason, hint in (_SHAPE_HINTS | _DETAIL_HINTS).items():
             with self.subTest(reason=reason):
+                self.assertIn("owner", hint)
                 self.assertLessEqual(len(hint), 110)
-                self.assertNotRegex(hint, r"(?i)\b(remove|rewrite|replace|simplify|drop|change|edit|delete|use|expand|qualify the|move|choose)\b")
+                scope = {"group_by": "totals", "window_function": "ranks"}
+                if reason in scope:
+                    self.assertIn("separate query before", hint)
+                    self.assertIn("not " + scope[reason], hint)
+                self.assertNotRegex(hint, r"(?i)\b(remove|rewrite|replace|simplify|drop|change|edit|delete|use)\b")
 
     def test_key_errors_stay_plain_in_check_cli(self):
         config = Path(self.scope[1])
@@ -209,9 +214,8 @@ class AgentCliTests(unittest.TestCase):
                 self.assertNotIn("marker_", str(shape).lower())
                 message = shape.content[0].text
                 self.assertIn("Reason: expression.", message)
-                self.assertIn("saved-output diff", message)
-                self.assertIn('value = "MEASURE"', message)
-                self.assertIn("misses changed totals", message)
+                self.assertIn("check SQL syntax", message)
+                self.assertNotIn("diff", message)
                 self.assertIn("No results. Next includes earlier checks.", message)
                 retry = message.split("Retry after correction: ")[1].split(" Next:")[0]
                 self.assertEqual(json.loads(retry), {"names": ["after"], "limit": 3})

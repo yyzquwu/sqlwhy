@@ -58,7 +58,7 @@ def test_ordered_trace_protects_other_rows_but_audit_and_check_keep_errors(tmp_p
     error = cli_error(trace, capsys)
     assert "PRIVATE" not in error and "SELECT" not in error
     assert error.endswith("error: The whole ordered report must run before one key can be traced. "
-                          "It failed. Compare saved outputs with diff without rewriting the report.\n")
+                          "It failed. Run the report or sqlwhy audit to see the cause.\n")
     report.write_text(sql + " ORDER BY (99)")
     assert "ORDER term out of range" in cli_error(trace, capsys)
 
@@ -202,7 +202,7 @@ def test_missing_join_condition(inputs, capsys, joins):
     Path("report.sql").write_text(f"SELECT o.id FROM orders o {joins}")
     err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", *inputs], capsys)
     assert "ON or USING" in err
-    assert "CROSS" not in err and "sqlwhy diff" in err
+    assert "CROSS" not in err and "sqlwhy diff" not in err
 
 
 def test_grouped_mixed_join_recovery(inputs, capsys):
@@ -240,7 +240,25 @@ def test_diff_without_changing_report(tmp_path, monkeypatch, capsys, sql, reason
     with pytest.raises(CheckError) as failure:
         run_checks("sqlwhy.toml", ["Report grain"])
     assert failure.value.reason == reason
-    assert "error: Compare saved outputs with diff" in err
+    assert "Compare saved outputs with diff" in err
     assert failure.value.hint.startswith("Ask the owner for a saved-output diff")
-    for unsafe in ("qualify the column", "unqualified names", "join the two", "move", "expand", "one join per CTE"):
+    if "JOIN" in sql:
+        assert "qualify the column" not in err + failure.value.hint
+    for unsafe in ("unqualified names", "join the two", "move", "expand", "one join per CTE"):
         assert unsafe.lower() not in (err + failure.value.hint).lower()
+
+
+def test_unknown_key_correction(inputs, capsys):
+    Path("report.sql").write_text("WITH t AS (SELECT id FROM orders) SELECT * FROM t")
+    err = cli_error(["audit", "report.sql", "--key", "typo", "--expect-rows", "1", *inputs], capsys)
+    assert "source name before any rename" in err and "diff" not in err
+
+
+def test_group_input_tip(inputs):
+    Path("report.sql").write_text("SELECT id, count(*) FROM orders GROUP BY id")
+    with pytest.raises(CheckError) as failure:
+        run_checks("sqlwhy.toml", ["Report grain"])
+    assert "before_group_by = true" in failure.value.hint
+    with Path("sqlwhy.toml").open("a") as cfg:
+        cfg.write("before_group_by = true\n")
+    assert run_checks("sqlwhy.toml", ["Report grain"])["failed_checks"] == 0

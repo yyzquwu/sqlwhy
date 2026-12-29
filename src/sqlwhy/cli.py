@@ -14,8 +14,8 @@ from .demo import DEMOS, open_demo, trace_flat_counts
 from .diff import _diff_scope, diff_rows
 from .engine import _KEY, trace_row
 from .files import load_sql, open_db, open_tables
-from .project import check_project
-from .query import UnsupportedSQLShape, _DIFF_FIRST
+from .project import _INPUT_ERRORS, _report_errors, check_project
+from .query import UnsupportedSQLShape
 
 _DIFF_GUIDE = ("Include the full group key in both outputs. Repeat --key per key column. "
                "Replace MEASURE with each total or column that matters, one check each. "
@@ -269,15 +269,13 @@ def _show_diff(result):
 
 def _cli_error(parser, err):
     msg = str(err)
-    if isinstance(err, UnsupportedSQLShape):
-        if not msg.startswith(_DIFF_FIRST):
-            msg = f"{_DIFF_FIRST} {msg}"
+    if isinstance(err, UnsupportedSQLShape) and err._hint not in _INPUT_ERRORS:
         command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
         if err.reason == "distinct":
             command = f"Compare a measure:\n{command} --value MEASURE\nOnly key columns:\n{command}"
         else:
             command += " --value MEASURE"
-        msg += ("\n\nUse the two saved tables or views. "
+        msg += ("\n\nSave both outputs as tables or views. "
                 f"{_DIFF_GUIDE}\n{command}\n"
                 "Report an unsupported SQL shape at "
                 "https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml")
@@ -341,7 +339,7 @@ def main(argv=None):
             if command != "diff":
                 sql = load_sql(args.sql_file)
             con = open_db(args.db) if args.db else open_tables(args.table)
-        with con:
+        with con, _report_errors(con, sql if command != "diff" else None):
             con.execute("BEGIN TRANSACTION READ ONLY")
             if command == "diff":
                 result = diff_rows(con, args.before, args.after, _one_or_many(args.key),

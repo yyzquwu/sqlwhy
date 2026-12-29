@@ -25,9 +25,6 @@ _CAST_TYPES = {
 }
 
 
-_DIFF_FIRST = "Compare saved outputs with diff without rewriting the report."
-
-
 class UnsupportedSQLShape(ValueError):
     """The query is outside the SQL shapes that sqlwhy can trace or audit."""
 
@@ -180,8 +177,10 @@ def _unparen(node):
 
 
 _ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
-_ON_LIMIT = "Only one JOIN with ON is supported per SELECT."
-_WHERE_ALIAS = "A name in WHERE matches a SELECT alias."
+_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. "
+             "Compare saved outputs with diff without rewriting the report.")
+_WHERE_ALIAS = ("A name in WHERE matches a SELECT alias. If the name is both a column and an alias, "
+                "qualify the column in WHERE.")
 
 
 def _check_on(node):
@@ -258,7 +257,7 @@ def _after_table(table, tokens):
 
 
 def _using_syntax(reason="join_condition"):
-    return UnsupportedSQLShape("USING requires a parenthesized list of plain column names.",
+    return UnsupportedSQLShape("Expected a parenthesized list of plain column names, for example USING (k).",
                                reason=reason, _hint="using_syntax")
 
 
@@ -330,10 +329,11 @@ def _bind_using(connection, plan, prefix):
     try:
         connection.execute(f"DESCRIBE {prefix}SELECT * FROM {plan.base_sql} {plan.join_sql}")
     except duckdb.BinderException as err:
-        raise UnsupportedSQLShape(str(err), reason="join_condition", _hint="using") from err
+        raise UnsupportedSQLShape(f"{err} Check the USING names and comparison types on both sides.",
+                                  reason="join_condition", _hint="using") from err
 
 
-def _check_where_alias(expressions, name, tokens):
+def _check_where_alias(expressions, name, tokens, joins):
     """Accept id AS id. DuckDB resolves the same bare name in SELECT and WHERE alike."""
     column = expressions[0]
     if len(expressions) == 1 and _column(column) and not column.table and column.name.translate(_FOLD) == name:
@@ -342,6 +342,8 @@ def _check_where_alias(expressions, name, tokens):
         previous = next(t for t in reversed(tokens) if t.start < start and t.token_type != TT.L_PAREN)
         if previous.token_type != TT.PLUS:
             return
+    if joins:
+        raise UnsupportedSQLShape("A name in WHERE matches a SELECT alias.", _hint="diff")
     raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
 
 
@@ -379,7 +381,12 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     extra = _extra(stmt, allowed)
     if extra:
         if extra == "QUALIFY":
-            raise UnsupportedSQLShape("QUALIFY is unsupported.", _hint="qualify")
+            grouped = before_group_by and stmt.args.get("group")
+            boundary = "GROUP BY" if grouped else "window functions"
+            flag = " without --before-group-by" if before_group_by else ""
+            advice = f"Check a separate query before {boundary}{flag}."
+            raise UnsupportedSQLShape(f"QUALIFY is unsupported. {advice} This checks input rows only, not ranks.",
+                                      _hint="qualify_group" if grouped else "qualify")
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         hint = "limit" if limited else None
@@ -410,7 +417,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise UnsupportedSQLShape(_ON_LIMIT, reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         raise UnsupportedSQLShape("Mixed ON and USING joins are unsupported.",
-                                  reason="multiple_joins", _hint="mixed")
+                                  reason="multiple_joins", _hint="diff")
     parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
     for join, kind in zip(joins, kinds, strict=True):
@@ -456,7 +463,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         _scalar(where.this, "WHERE", sql)
         cols = list(where.find_all(exp.Column, bfs=False))
         for name in {c.name.translate(_FOLD) for c in cols if not c.table} & aliases.keys():
-            _check_where_alias(aliases[name], name, tokens)
+            _check_where_alias(aliases[name], name, tokens, joins)
         where_columns = tuple(dict.fromkeys(map(_render, cols)))
 
     order = stmt.args.get("order")
@@ -550,7 +557,7 @@ def _projected_keys(plan: Query, key_names, source_names, right_names, output_na
     counts = Counter(names)
     unique = tuple(i for i in matches if counts[names[i]] == 1)
     if not unique:
-        raise UnsupportedSQLShape("Audit found an ambiguous projected source key.",
+        raise UnsupportedSQLShape("Audit found an ambiguous projected source key. Give a direct key projection a unique name.",
                                   reason="key_projection")
     return unique
 

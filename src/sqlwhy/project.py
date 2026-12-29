@@ -1,5 +1,6 @@
 """Run a versioned TOML suite on one read-only DuckDB snapshot."""
 import tomllib
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -9,7 +10,30 @@ from .audit import audit_rows
 from .diff import diff_rows
 from .engine import _parts
 from .files import TABLE_NAME, load_sql, open_db, open_tables
-from .query import UnsupportedSQLShape, _DIFF_FIRST, _with_context
+from .query import UnsupportedSQLShape, _with_context
+
+_INPUT_ERRORS = {"no_group", "missing_condition", "using", "using_syntax", "invalid_sql"}
+
+
+@contextmanager
+def _report_errors(con, sql):
+    try:
+        yield
+    except UnsupportedSQLShape as err:
+        if err.reason == "invalid_key" or err._hint in _INPUT_ERRORS:
+            raise
+        # Bind a single SELECT without running the report. Keep the original reason code.
+        try:
+            statements = con.extract_statements(sql)
+            if len(statements) == 1 and statements[0].type == duckdb.StatementType.SELECT:
+                con.sql(statements[0])
+        except duckdb.Error as invalid:
+            raise UnsupportedSQLShape(str(invalid), reason=err.reason, _hint="invalid_sql") from invalid
+        # The CLI already offers diff first for diagnostics without their own advice.
+        if (err._hint in {"diff", "where_alias", "cte_table", "alias", "qualify", "qualify_group"}
+                or err.reason == "key_projection"):
+            raise _with_context(err, f"Compare saved outputs with diff without rewriting the report. {err}") from err
+        raise
 
 
 class _CheckFailure(Exception):
@@ -115,7 +139,8 @@ def _run_checks(checks, connect, limit):
         for name, kind, args in checks:
             try:
                 if kind == "audit":
-                    result = audit_rows(con, **args, limit=limit)
+                    with _report_errors(con, args["sql"]):
+                        result = audit_rows(con, **args, limit=limit)
                     fails = result["violation_count"]
                 else:
                     result = diff_rows(con, **args, limit=limit)
@@ -138,7 +163,4 @@ def check_project(path, *, limit=5) -> dict:
         return _run_checks(*_load_project(path), limit)
     except _CheckFailure as failure:
         err = failure.error
-        message = f"Check {failure.name!r}: {err}"
-        if isinstance(err, UnsupportedSQLShape):
-            message = f"{_DIFF_FIRST} {message}"
-        raise _with_context(err, message) from err
+        raise _with_context(err, f"Check {failure.name!r}: {err}") from err

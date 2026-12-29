@@ -77,7 +77,7 @@ def test_order_cannot_hide_projection_failure_on_another_key(order, cte):
             trace_row(con, sql, "id", 1)
         assert str(caught.value) == (
             "The whole ordered report must run before one key can be traced. "
-            "It failed. Compare saved outputs with diff without rewriting the report."
+            "It failed. Run the report or sqlwhy audit to see the cause."
         )
         assert caught.value.__cause__ is caught.value.__context__ is None
 

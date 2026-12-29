@@ -162,5 +162,5 @@ def test_using_syntax_hint(audit_files):
     sql.write_text("SELECT * FROM orders JOIN payments USING id")
     result = cli("audit", sql, *tables, "--key", "id", "--expect-rows", 1)
     assert result.returncode == 2
-    assert "USING requires a parenthesized list" in result.stderr
+    assert "USING (k)" in result.stderr
     assert "both sides" not in result.stderr

@@ -406,7 +406,8 @@ def test_shape_reason(tmp_path, reason, sql):
     with pytest.raises(CheckError, match="Unsupported audit query shape") as failure:
         run_checks(folder / "agent.toml", ["after"], limit=0)
     assert failure.value.reason == reason
-    assert failure.value.hint.startswith("Ask the owner for a saved-output diff")
+    if reason == "group_by":
+        assert "before_group_by = true" in failure.value.hint
     assert failure.value.next_call is None
     assert "Stop" in failure.value.hint
     assert failure.value.retry == {"names": ["after"], "limit": 0}
@@ -417,11 +418,11 @@ def test_shape_reason(tmp_path, reason, sql):
      "multiple_joins", ("ON join per SELECT", "saved-output diff")),
     ("SELECT o.id FROM orders o, payments p, payments q",
      "multiple_joins", ("Only inner and left joins", "saved-output diff")),
-    ("SELECT id + 1 AS id FROM orders WHERE id > 1", "other", ("SELECT alias",)),
-    ("SELECT id + 1 AS x, x + 1 AS y FROM orders WHERE y > 2", "other", ("SELECT alias",)),
+    ("SELECT id + 1 AS id FROM orders WHERE id > 1", "other", ("qualify the column in WHERE",)),
+    ("SELECT id + 1 AS x, x + 1 AS y FROM orders WHERE y > 2", "other", ("saved-output diff",)),
     ("SELECT p.id AS id, count(*) FROM orders o LEFT JOIN payments p USING(id) WHERE id > 1 GROUP BY p.id",
-     "group_by", ("Cannot trace GROUP BY",)),
-    ("SELECT id FROM orders QUALIFY row_number() OVER () = 1", "other", ("QUALIFY",)),
+     "group_by", ("separate query before GROUP BY",)),
+    ("SELECT id FROM orders QUALIFY row_number() OVER () = 1", "other", ("before window functions", "not ranks")),
 ])
 def test_refusal_advice(tmp_path, sql, reason, advice):
     folder = copytree(DEMO.parent, tmp_path / "audit")
@@ -443,7 +444,7 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
     assert failure.value.reason == "other"
-    assert "QUALIFY" in failure.value.hint
+    assert "before window functions without before_group_by" in failure.value.hint
     sql.write_text("SELECT count(DISTINCT id) FROM orders o GROUP BY id")
     assert run_checks(cfg, ["after"])["failed_checks"] == 0
     sql.write_text("SELECT count(DISTINCT id) FROM orders o JOIN payments USING (id) GROUP BY id")
@@ -453,16 +454,12 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
         run_checks(cfg, ["after"])
     assert failure.value.reason == "join_condition"
     assert "USING" in failure.value.hint
-    assert 'value = "MEASURE"' in failure.value.hint
-    assert "full group key in both outputs" in failure.value.hint
-    assert "one check each" in failure.value.hint
-    assert "misses changed totals" in failure.value.hint
-    assert "Fix the report" not in failure.value.hint
+    assert "diff" not in failure.value.hint
     sql.write_text("SELECT count(DISTINCT o.id) FROM orders o RIGHT JOIN payments p ON o.id=p.id GROUP BY o.id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
     assert failure.value.reason == "join_type"
-    assert "RIGHT JOIN" in failure.value.hint
+    assert "Only inner and left joins" in failure.value.hint
 
 
 def test_using_join_hint(tmp_path):
@@ -471,7 +468,7 @@ def test_using_join_hint(tmp_path):
     with pytest.raises(CheckError) as failure:
         run_checks(folder / "agent.toml", ["after"])
     assert failure.value.reason == "join_condition"
-    assert "Cannot bind the USING names" in failure.value.hint
+    assert "each USING name exists unambiguously on both sides" in failure.value.hint
 
 
 def test_unknown_shape_reason(monkeypatch):
@@ -541,15 +538,15 @@ def test_remaining_checks_shrink_in_project_order(tmp_path):
     ("id from orders group by id offset 1", "other", "LIMIT/OFFSET"),
     ("id from orders group by id order by id", "other", "query shape"),
     ("distinct id from orders group by id", "distinct", "DISTINCT"),
-    ("id from orders group by id having count(*)>1", "group_by", "plain final GROUP BY"),
-    ("id from orders group by rollup(id)", "group_by", "plain final GROUP BY"),
-    ("id from orders group by cube(id)", "group_by", "plain final GROUP BY"),
-    ("id from orders group by grouping sets ((id),())", "group_by", "plain final GROUP BY"),
-    ("id from orders group by all", "group_by", "plain final GROUP BY"),
-    ("id from orders", "group_by", "require GROUP BY"),
-    ("id from orders order by id", "other", "require GROUP BY"),
-    ("row_number() over () from orders group by id", "window_function", "window functions"),
-    ("id from orders group by id window w as ()", "window_function", "window functions"),
+    ("id from orders group by id having count(*)>1", "group_by", "separate"),
+    ("id from orders group by rollup(id)", "group_by", "separate"),
+    ("id from orders group by cube(id)", "group_by", "separate"),
+    ("id from orders group by grouping sets ((id),())", "group_by", "separate"),
+    ("id from orders group by all", "group_by", "separate"),
+    ("id from orders", "group_by", "omit before_group_by"),
+    ("id from orders order by id", "other", "omit before_group_by"),
+    ("row_number() over () from orders group by id", "window_function", "ranks"),
+    ("id from orders group by id window w as ()", "window_function", "ranks"),
     ("count(*) filter(where id>0) from orders group by id", "aggregate", "aggregates"),
     ("count(distinct id+1) from orders group by id", "aggregate", "aggregates"),
     ("id+1 from orders group by id", "expression", "expression"),
@@ -571,6 +568,8 @@ def test_group_input_refusal(tmp_path, query, reason, hint):
         assert "saved-output diff" in failure.value.hint
         assert "Nothing besides the key? Compare keys only." in failure.value.hint
         assert "omit before_group_by" not in failure.value.hint
+    if hint in ("separate", "ranks", "aggregates"):
+        assert "without before_group_by" in failure.value.hint
 
 
 @pytest.mark.parametrize("sql", [
@@ -589,7 +588,7 @@ def test_ineligible_group_hint(tmp_path, sql):
         run_checks(folder / "agent.toml", ["after"])
     assert failure.value.reason == "group_by"
     assert "before_group_by" not in failure.value.hint
-    assert "Cannot trace GROUP BY" in failure.value.hint
+    assert "separate query before GROUP BY" in failure.value.hint
 
 
 @pytest.mark.parametrize("condition, reason", [
@@ -601,7 +600,7 @@ def test_using_syntax_hint(tmp_path, condition, reason):
     with pytest.raises(CheckError) as failure:
         run_checks(folder / "agent.toml", ["after"])
     assert failure.value.reason == reason
-    assert "parenthesized column names" in failure.value.hint
+    assert "USING (k)" in failure.value.hint
     assert "comparable types" not in failure.value.hint
 
 
@@ -626,7 +625,7 @@ def test_using_forward_cte_preserves_other_checks(tmp_path):
     ("JOIN payments p USING(id) NATURAL JOIN payments q", "multiple_joins", "NATURAL JOIN"),
     ("JOIN payments p USING(id) RIGHT JOIN payments q ON o.id=q.id", "multiple_joins", "RIGHT JOIN"),
     ("JOIN payments p ON o.id=p.id RIGHT JOIN payments q ON o.id=q.id", "multiple_joins", "RIGHT JOIN"),
-    ("JOIN payments p USING(id) LEFT JOIN payments q USING(missing)", "join_condition", "Cannot bind the USING names"),
+    ("JOIN payments p USING(id) LEFT JOIN payments q USING(missing)", "join_condition", "each USING name"),
 ])
 def test_unsupported_joins_keep_codes_and_name_the_type(tmp_path, joins, reason, hint):
     folder = copytree(DEMO.parent, tmp_path / "audit")
@@ -645,12 +644,12 @@ def test_grouped_key_and_mixed_join_guidance(tmp_path):
     sql.write_text("SELECT id FROM orders o GROUP BY id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert "Cannot trace GROUP BY" in failure.value.hint
+    assert "existing source key" in failure.value.hint
     cfg.write_text(cfg.read_text() + "\nbefore_group_by = true\n")
     sql.write_text("SELECT id FROM orders o JOIN payments p USING(id) JOIN payments q ON o.id=q.id GROUP BY id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert "mixed ON and USING" in failure.value.hint
+    assert "one join per CTE" not in failure.value.hint
     assert "saved-output diff" in failure.value.hint
 
 

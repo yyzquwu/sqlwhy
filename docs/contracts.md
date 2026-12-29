@@ -81,11 +81,11 @@ Audit keys refer to columns on the leftmost source before any rename. Diff keys 
 
 Ordinary chains may begin with two independent single-table projections (including `*`) without filters, joins or ordering, then a third CTE joining them once with ON or USING. In either declaration order the left import supplies the source key and source stage, and the join stage identifies the right import in `lookup_cte`. Only unqualified table names can reference CTEs, so qualify a physical table that shares its import name (for example, `orders AS (SELECT * FROM main.orders)`). A table alias must not hide another CTE.
 
-Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. Mixed ON and USING joins and NATURAL joins are unsupported.
+Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. Mixed ON and USING joins are unsupported. For NATURAL joins, list the shared columns explicitly in USING.
 
 DuckDB compares all listed columns for equality. NULL never matches NULL. The merged column keeps the left value, type and spelling, including on unmatched LEFT rows. `*` shows each merged column at its first visible position. When a virtual left `rowid` joins a stored right `rowid`, the right column supplies that position. Qualified stars include all columns on that side. Use the left key or merged name for an audit. A qualified right column can appear in the report but cannot identify the source row. The same join rules apply to GROUP BY input audits within their existing SELECT and grouping limits.
 
-In mixed-type join chains DuckDB can evaluate a cast before an earlier join drops a row during tracing. If a trace reports a conversion error, compare saved outputs with `diff`.
+In mixed-type join chains DuckDB can evaluate a cast before an earlier join drops a row during tracing. If a trace reports a conversion error, try `sqlwhy audit --limit 0` for totals.
 
 ## Optional GROUP BY input audit
 
@@ -120,7 +120,7 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 
 ## Agent errors
 
-Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. For unsupported shapes, compare saved outputs with `diff` without rewriting the report. JSON includes `reason` and a fixed hint in `error`. MCP includes the same code and hint in its error text.
+Reason codes apply to unsupported shapes the parser can read. For example, DuckDB accepts `ORDER BY 1!`, but SQLGlot cannot parse it, so sqlwhy reports invalid SQL without a reason code. For a recognized unsupported shape, `run_checks` raises `CheckError` with a fixed `reason` code. JSON includes `reason` and a fixed hint in `error`. MCP includes the same code and hint in its error text.
 
 A refused batch returns no results. Run `next` (MCP `Next:`, Python `err.next_call`) if present. It keeps the original limit and all other selected checks, including earlier ones. For `example_trace`, totals succeeded and tracing examples failed. Run `retry` immediately for totals with `limit: 0`. For other errors, correct the refused check before retrying. Check errors without a reason also tell you to stop and keep the retry arguments for use after correction.
 
@@ -139,7 +139,7 @@ Ordinary audit, trace and suite checks accept `ORDER BY` in any otherwise suppor
 
 An unordered trace does not check whether other rows or SELECT expressions fail.
 
-Standalone ordered traces pay for the full report and sort on every call, even for one key. An alias, position or `ALL` can require a failing conversion on a different key. Binding errors retain DuckDB's diagnostics. If full-report execution fails, Python and the trace CLI report “The whole ordered report must run before one key can be traced. It failed. Compare saved outputs with diff without rewriting the report.” Audit and check retain DuckDB's execution diagnostics, which can include values and SQL. Agent JSON and MCP keep their count-only error contract.
+Standalone ordered traces pay for the full report and sort on every call, even for one key. An alias, position or `ALL` can require a failing conversion on a different key. Binding errors retain DuckDB's diagnostics. If full-report execution fails, Python and the trace CLI report “The whole ordered report must run before one key can be traced. It failed. Run the report or sqlwhy audit to see the cause.” Audit and check retain DuckDB's execution diagnostics, which can include values and SQL. Agent JSON and MCP keep their count-only error contract.
 
 For nested sort expressions the first unsupported node in breadth-first traversal determines the reason. For example, `abs(sum(id))` reports `expression` at `abs`, `sum(id) + 1` reports `aggregate` at `sum`, and `sum(id) OVER ()` reports `window_function` at the window. Other computed sort keys and `COLLATE` report `expression`. `DISTINCT ON` reports `distinct`. `LIMIT`, `OFFSET`, `FETCH` and `QUALIFY` report `other` when they are the only unsupported clause.
 

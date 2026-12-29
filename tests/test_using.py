@@ -151,7 +151,7 @@ def test_later_join_early_cast_allows_totals(db):
         trace = trace_row(db, sql, "k", "01")
     except duckdb.ConversionException as err:
         assert "Conversion error in JOIN trace" in str(err)
-        assert "Compare saved outputs with diff" in str(err)
+        assert "sqlwhy audit --limit 0" in str(err)
     else:
         assert [s["after"] for s in trace["stages"]] == [1, 0, 0]
         assert trace["stages"][2]["unmatched_source_rows"] == 0

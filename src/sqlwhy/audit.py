@@ -7,7 +7,7 @@ from .engine import (
     Key, _KEY_TYPES, _bind_chain, _columns, _cte_name, _json, _key_columns, _key_metadata,
     _prepare_chain_trace, _prepare_trace, _temporal_sql, _trace, _trace_chain,
 )
-from .query import UnsupportedSQLShape, _DIFF_FIRST, _FOLD, parse_query, projected_key
+from .query import UnsupportedSQLShape, _FOLD, parse_query, projected_key
 
 GROUP_SCOPE = "GROUP BY input rows only (separate count per source key). Excludes totals, HAVING and grouped rows."
 _BIGINT_MAX = 2**63 - 1
@@ -20,7 +20,7 @@ class _ExampleFailure(ValueError):
 def _check_types(types, label=""):
     for kind in types:
         if kind.id not in _KEY_TYPES:
-            raise ValueError(f"{label}Audit does not support key type {kind}. {_DIFF_FIRST}")
+            raise ValueError(f"{label}Audit does not support key type {kind}.")
 
 
 def _sample_sql(keys, types):
@@ -128,7 +128,7 @@ def audit_rows(connection, sql: str, key: Key, expected_rows: int, limit: int = 
         if source_names is None:
             source_names = _columns(connection, plan.base_sql)
             if names[0].translate(_FOLD) not in {name.translate(_FOLD) for name in source_names}:
-                raise ValueError(f"Audit requires a key column exposed by the source table. {_DIFF_FIRST}")
+                raise ValueError("Audit requires a key column exposed by the source table.")
         _check_types(types)
 
         if before_group_by:
