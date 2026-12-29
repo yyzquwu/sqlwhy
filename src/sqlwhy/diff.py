@@ -41,8 +41,8 @@ def diff_rows(connection, before: str, after: str, key: Key, *, after_key=None, 
     """Compare saved outputs with value="MEASURE" for grouped totals.
 
     Include the full group key in both outputs (list or tuple for multiple columns).
-    Replace MEASURE with each total that matters, one check per column.
-    Omit value for outputs without measures.
+    Replace MEASURE with each total or column that matters, one check each.
+    Omit value if the outputs hold nothing besides the key.
     A key-only diff counts rows per key and misses changed totals.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:

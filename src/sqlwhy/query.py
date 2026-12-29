@@ -2,7 +2,6 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from itertools import pairwise
 from typing import Literal
 
 import duckdb
@@ -186,8 +185,6 @@ def _group_boundary(stmt, tokens, sql):
         if not _column(col):
             _scalar(col, "GROUP BY", sql)
             raise UnsupportedSQLShape("Input audits require GROUP BY on columns.", reason="expression")
-    if any(a.token_type == TT.DISTINCT and b.token_type == TT.PLUS for a, b in pairwise(tokens)):
-        raise UnsupportedSQLShape("DISTINCT requires a plain column without unary plus.", reason="expression")
     for projection in stmt.expressions:
         expr = projection.unalias()
         if _column(expr):

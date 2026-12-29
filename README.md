@@ -146,7 +146,7 @@ The second command passes. Substitute `examples/payments_fanout.csv` for the pay
 
 Export both reports from the same data snapshot. Include the full group key in both outputs, even if you need to add columns to the SELECT list. For example, save `SELECT id, sum(v) AS total FROM a GROUP BY id` and compare by `id`. Using the total as the key can hide totals swapped between groups.
 
-For grouped totals use `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Replace `MEASURE` with each total that matters, one check per column. A key-only diff counts rows per key and misses changed totals. For outputs without measures such as `SELECT DISTINCT id`, compare by `id` alone. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
+For grouped totals use `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Replace `MEASURE` with each total or other column that matters, one check each. A key-only diff counts rows per key and misses changed totals. If the output holds nothing besides the key, such as `SELECT DISTINCT id`, compare by `id` alone. A diff works on saved results even if the SQL that produced them falls outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/README.md#scope).
 
 ```sh
 sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key order_id --value MEASURE

@@ -23,8 +23,8 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
 
 _DIFF_HINT = "Ask the owner for {diff}."
 _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs (TOML array for multiple columns). '
-                'No measures? Compare keys only. In value = "MEASURE", '
-                'replace MEASURE with each relevant total, one check per column. '
+                'Nothing besides the key? Compare keys only. In value = "MEASURE", '
+                'replace MEASURE with each relevant total or column, one check each. '
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",

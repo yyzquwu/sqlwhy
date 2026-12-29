@@ -35,7 +35,6 @@ def test_input_counts_and_stages(db):
     "select id from a", "select g from a group by all", "select g from a group by rollup(g)",
     "select g from a group by cube(g)", "select g from a group by grouping sets ((g),())",
     "select g from a group by g having count(*)>1", "select count(distinct id+1) from a group by g",
-    "select count(distinct +id) from a group by g",
     "select count(distinct (id,g)) from a group by g", "select sum(distinct id) from a group by g",
     "select count(distinct id) filter(where g=10) from a group by g",
     "select sum(id) filter(where id>0) from a group by g",
@@ -128,3 +127,11 @@ def test_group_flag_requires_full_spelling():
         with pytest.raises(SystemExit) as error:
             parser.parse_args(args + [short])
         assert error.value.code == 2
+
+
+def test_column_named_distinct_in_filter():
+    with duckdb.connect() as con:
+        con.execute('CREATE TABLE a AS SELECT 1 AS id, 2 AS "distinct"')
+        for col in ("id", "+id"):
+            sql = f"SELECT id, count(DISTINCT {col}) FROM a WHERE a.distinct + 1 > 0 GROUP BY id"
+            assert audit_rows(con, sql, "id", 1, before_group_by=True)["violation_count"] == 0

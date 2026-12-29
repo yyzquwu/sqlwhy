@@ -422,7 +422,7 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
     assert "USING" in failure.value.hint
     assert 'value = "MEASURE"' in failure.value.hint
     assert "full group key in both outputs" in failure.value.hint
-    assert "one check per column" in failure.value.hint
+    assert "one check each" in failure.value.hint
     assert "misses changed totals" in failure.value.hint
     assert "Fix the report" not in failure.value.hint
     sql.write_text("SELECT count(DISTINCT o.id) FROM orders o RIGHT JOIN payments p ON o.id=p.id GROUP BY o.id")
@@ -533,7 +533,7 @@ def test_group_input_refusal(tmp_path, query, reason, hint):
     assert "before_group_by = true" not in failure.value.hint
     if hint in ("DISTINCT", "LIMIT/OFFSET"):
         assert "saved-output diff" in failure.value.hint
-        assert "No measures? Compare keys only." in failure.value.hint
+        assert "Nothing besides the key? Compare keys only." in failure.value.hint
         assert "omit before_group_by" not in failure.value.hint
     if hint in ("separate", "ranks", "aggregates"):
         assert "without before_group_by" in failure.value.hint

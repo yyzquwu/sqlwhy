@@ -99,7 +99,7 @@ def test_unsupported_cte_names_clause_and_suggests_diff(cmd, inputs, capsys):
     assert "tables or views" in err and DIFF in err and ISSUE in err
     assert DIFF + " --value MEASURE" in err
     assert "full group key in both outputs" in err
-    assert "Replace MEASURE with each total that matters, one check per column" in err
+    assert "Replace MEASURE with each total or column that matters, one check each" in err
     assert "counts rows per key and misses changed totals" in err
 
 
@@ -120,7 +120,7 @@ def test_unsupported_plain_query_cte_header_and_key_projection(sql, message, inp
     assert message in err and DIFF in err and ISSUE in err
     if sql.startswith("SELECT DISTINCT"):
         assert DIFF + "\n" in err
-        assert "No measures? Omit --value." in err
+        assert "Nothing besides the key? Omit --value." in err
 
 
 @pytest.mark.parametrize(

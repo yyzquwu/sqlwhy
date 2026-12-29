@@ -4,7 +4,7 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 
 ## Upgrading from 2.2
 
-- Unreleased. If an input audit still refuses a report with `COUNT(DISTINCT column)`, the reason now names the remaining obstacle.
+- Unreleased. If an input audit still refuses a report with `COUNT(DISTINCT column)`, the reason now describes the remaining obstacle where the parser recognizes one.
 - Opt into the [GROUP BY input audit](#optional-group-by-input-audit) with `--before-group-by`, `before_group_by = true` in TOML or `before_group_by=True` in Python. Read `scope` and `input_rows` for these checks. A pass covers input counts only.
 - Use ISO text for DATE and plain TIMESTAMP trace targets. Integer targets now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.2 could return `source_absent`.
 - Text audit examples now show joins that dropped source rows even when the row count stayed the same.
@@ -61,7 +61,7 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 
 Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key (unreleased). Version 2.3.0 and earlier silently keep only the last repeated flag. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
 
-Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. Include the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total that matters, one check per column. Omit it for outputs without measures. A key-only diff counts rows per key and misses changed totals. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
+Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. Include the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total or other column that matters, one check each. Omit it if the outputs hold nothing besides the key. A key-only diff counts rows per key and misses changed totals. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
 ## Optional GROUP BY input audit
 

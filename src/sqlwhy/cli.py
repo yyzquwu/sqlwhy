@@ -18,8 +18,8 @@ from .project import check_project
 from .query import UnsupportedSQLShape
 
 _DIFF_GUIDE = ("Include the full group key in both outputs. Repeat --key per key column. "
-               "Replace MEASURE with each total that matters, one check per column. "
-               "No measures? Omit --value. A key-only diff counts rows per key and misses changed totals.")
+               "Replace MEASURE with each total or column that matters, one check each. "
+               "Nothing besides the key? Omit --value. A key-only diff counts rows per key and misses changed totals.")
 STATUSES = ("present", "removed", "source_absent")
 
 
@@ -262,7 +262,7 @@ def _cli_error(parser, err):
     if isinstance(err, UnsupportedSQLShape):
         command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
         if err.reason == "distinct":
-            command += "\nFor totals add --value MEASURE."
+            command += "\nFor any other column add --value MEASURE."
         else:
             command += " --value MEASURE"
         msg += ("\n\nSave both outputs as tables or views. "
