@@ -56,14 +56,17 @@ def _load_checks(items, root, read_sql):
                 # The agent defers key validation to the selected check, like SQL loading.
                 if not read_sql:
                     row = {"key": None, **row}
-                _fields(row, (*common, "sql", "expect_rows"))
+                _fields(row, (*common, "sql", "expect_rows"), ("before_group_by",))
+                before_group_by = row.get("before_group_by", False)
+                if type(before_group_by) is not bool:
+                    raise ValueError("before_group_by must be a boolean.")
                 n = row["expect_rows"]
                 if type(n) is not int or n < 0:
                     raise ValueError("expect_rows must be a nonnegative integer.")
                 file = root / _text(row["sql"], "sql")
                 sql = load_sql(file) if read_sql else file
                 key = _text(row["key"], "key") if read_sql else row["key"]
-                args = dict(sql=sql, key=key, expected_rows=n)
+                args = dict(sql=sql, key=key, expected_rows=n, before_group_by=before_group_by)
             elif kind == "diff":
                 _fields(row, (*common, "before", "after"), ("after_key", "value"))
                 args = {k: _text(v, k) for k, v in row.items() if k not in ("name", "type")}
@@ -111,7 +114,10 @@ def _run_checks(checks, connect, limit):
                     fails = result["changed_keys"]
             except (ValueError, duckdb.Error) as err:
                 raise _CheckFailure(name, err) from err
-            records.append(dict(name=name, type=kind, passed=fails == 0, result=result))
+            record = dict(name=name, type=kind)
+            if "scope" in result:
+                record["scope"] = result.pop("scope")
+            records.append(dict(record, passed=fails == 0, result=result))
         con.commit()
     return dict(schema_version=1, failed_checks=sum(not r["passed"] for r in records), checks=records)
 

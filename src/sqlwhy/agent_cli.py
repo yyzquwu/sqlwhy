@@ -17,7 +17,8 @@ _TOOLS = {
     ),
     "run_checks": (
         "Run configured checks together. Omit names for all. Inspect failed_checks, then join and filter "
-        "counts in examples. No row identifiers or values are returned. Set limit to 0 for totals only. "
+        "counts in examples. A pass covers only the stated scope. No row identifiers or values are returned. "
+        "Set limit to 0 for counts only. "
         "On refusal run next if provided. Retry the refused check only after correction.",
         {"names": {"type": "array", "minItems": 1, "maxItems": MAX_CHECKS, "uniqueItems": True,
                    "items": {"type": "string", "minLength": 1, "maxLength": MAX_NAME}},

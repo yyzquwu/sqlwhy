@@ -174,7 +174,35 @@ def _check_plus_macro(connection):
         raise _PlusMacroError(_PlusMacroError.message, reason="expression")
 
 
-def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro) -> Query:
+def _group_boundary(stmt, tokens, sql):
+    group = stmt.args.get("group")
+    if (not group or not group.expressions or group.args.get("all") is not None or _extra(group, {"expressions"})
+            or any(isinstance(col, (exp.Rollup, exp.Cube, exp.GroupingSets)) for col in group.expressions)
+            or stmt.args.get("having")):
+        raise UnsupportedSQLShape("Input audits require a plain final GROUP BY on columns.",
+                                  reason="group_by", _hint="group_inputs" if group else "no_group")
+    for col in group.expressions:
+        if not _column(col):
+            _scalar(col, "GROUP BY", sql)
+            raise UnsupportedSQLShape("Input audits require GROUP BY on columns.", reason="expression")
+    for projection in stmt.expressions:
+        expr = projection.unalias()
+        if _column(expr):
+            continue
+        if isinstance(expr, (exp.Sum, exp.Min, exp.Max, exp.Avg, exp.Count)) and not _extra(expr, {"this", "big_int"}):
+            if _column(expr.this) or (isinstance(expr, exp.Count) and isinstance(expr.this, exp.Star)
+                                      and not _extra(expr.this, set())):
+                continue
+        _scalar(expr, "SELECT", sql)
+        raise UnsupportedSQLShape("Input audits require columns or simple aggregates.", reason="expression")
+    boundaries = [i for i, token in enumerate(tokens) if token.token_type == TT.GROUP_BY]
+    if len(boundaries) != 1 or any(t.token_type == TT.PLUS for t in tokens[boundaries[0]:]):
+        raise UnsupportedSQLShape("Expected one GROUP BY boundary.", reason="group_by", _hint="group_inputs")
+    return boundaries[0]
+
+
+def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
+                before_group_by=False) -> Query:
     """Extract one SELECT while preserving the original ON and WHERE semantics."""
     try:
         tokens = _DUCKDB.tokenize(sql)
@@ -200,12 +228,17 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise error_type("Expected a plain SELECT statement")
     if tokens[0].token_type != TT.SELECT:
         raise UnsupportedSQLShape("Expected a plain SELECT statement")
-    extra = _extra(stmt, {"from_", "joins", "expressions", "where", "order"})
+    allowed = {"from_", "joins", "expressions", "where"}
+    allowed.update({"group", "having"} if before_group_by else {"order"})
+    extra = _extra(stmt, allowed)
     if extra:
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
-        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason,
-                                  _hint="limit" if limited else None)
+        hint = "limit" if limited else None
+        if before_group_by and not stmt.args.get("group"):
+            hint = "no_group"
+        raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason, _hint=hint)
+    group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
         raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")
@@ -247,6 +280,8 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         if isinstance(proj, exp.Alias):
             aliases.add(proj.alias.translate(_FOLD))
             expr = proj.this
+        if before_group_by:
+            continue  # Already validated. Keep aliases for the WHERE guard.
         star = expr if isinstance(expr, exp.Star) else expr.this if isinstance(expr, exp.Column) else None
         if proj is expr and isinstance(star, exp.Star):
             if _extra(star, set()):
@@ -287,7 +322,8 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     last_table = right or base
     last_end = max(part.meta["end"] for part in last_table.find_all(exp.Identifier))
     start = next((i for i, t in enumerate(tokens) if t.start > last_end), len(tokens))
-    end = next((i for i in range(start, len(tokens)) if tokens[i].token_type == TT.ORDER_BY), len(tokens))
+    end = group_start if before_group_by else next(
+        (i for i in range(start, len(tokens)) if tokens[i].token_type == TT.ORDER_BY), len(tokens))
     # SQLGlot drops unary plus. DuckDB treats +1 as a constant, not a position.
     if any(t.token_type == TT.PLUS for t in tokens[end:]):
         raise UnsupportedSQLShape("ORDER BY does not support unary plus", reason="expression")

@@ -7,6 +7,7 @@ from .engine import (
 )
 from .query import UnsupportedSQLShape, _FOLD, parse_query, projected_key
 
+GROUP_SCOPE = "GROUP BY input rows only (separate count per source key). Excludes totals, HAVING and grouped rows."
 _KEY_TYPES = {
     "boolean", "tinyint", "smallint", "integer", "bigint", "hugeint",
     "utinyint", "usmallint", "uinteger", "ubigint", "uhugeint", "decimal",
@@ -56,9 +57,11 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
 
 
 def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 5, *,
-               _sample_inputs=True, _key_resolver=None) -> dict:
+               before_group_by=False, _sample_inputs=True, _key_resolver=None) -> dict:
     """Count all source-key violations and trace at most `limit` examples in key order.
 
+    With before_group_by=True, run the report and audit a separate input
+    query. Only the per-key counts before grouping are checked.
     Use a DuckDB transaction if concurrent writes could change data between the
     bulk count and example traces. Keys must round-trip losslessly through Python.
     """
@@ -66,7 +69,9 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"{label} must be a nonnegative integer.")
 
-    steps = parse_chain(sql, connection=connection)
+    if type(before_group_by) is not bool:
+        raise ValueError("before_group_by must be a boolean.")
+    steps = None if before_group_by else parse_chain(sql, connection=connection)
     if steps is not None:
         chain = _bind_chain(connection, steps, key, _key_resolver or _key_column)
         base, key_col = chain.steps[0]
@@ -76,7 +81,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
         statement = _audit_sql(base.query, key_col, chain.index, chain.width, key_type.id,
                                steps[-1].statement_sql, chain.relations)
     else:
-        plan = parse_query(sql, connection=connection)
+        plan = parse_query(sql, connection=connection, before_group_by=before_group_by)
         source_names = _columns(connection, plan.base_sql) if _key_resolver else None
         key_col = (_key_resolver or _key_column)(plan, key, source_names)
         key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
@@ -87,13 +92,23 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
         if key_type.id not in _KEY_TYPES:
             raise ValueError(f"Audit does not support key type {key_type}.")
 
-        report = connection.execute(f"DESCRIBE {plan.statement_sql}").fetchall()
-        index = projected_key(plan, key_name, source_names,
-                              _columns(connection, plan.right_sql), [col[0] for col in report])
-        if report[index][1] != str(key_type):
-            raise UnsupportedSQLShape("Audit requires the projected source key to keep its original type.",
-                                      reason="key_projection")
-        statement = _audit_sql(plan, key_col, index, len(report), key_type.id)
+        if before_group_by:
+            # Force evaluation of every grouped projection before counting a separate key stream.
+            connection.execute(
+                f"SELECT system.main.count(COLUMNS(*)) FROM ({plan.statement_sql}\n) AS report"
+            ).fetchone()
+            inputs = f"SELECT {key_col} FROM {plan.base_sql} {plan.join_sql or ''}"
+            if plan.where_sql:
+                inputs += f"\nWHERE {plan.where_sql}"
+            statement = _audit_sql(plan, key_col, 0, 1, key_type.id, inputs)
+        else:
+            report = connection.execute(f"DESCRIBE {plan.statement_sql}").fetchall()
+            index = projected_key(plan, key_name, source_names,
+                                  _columns(connection, plan.right_sql), [col[0] for col in report])
+            if report[index][1] != str(key_type):
+                raise UnsupportedSQLShape("Audit requires the projected source key to keep its original type.",
+                                          reason="key_projection")
+            statement = _audit_sql(plan, key_col, index, len(report), key_type.id)
     expected = min(expected_rows, _BIGINT_MAX + 1)
     stats = connection.execute(statement, [expected, min(limit, _BIGINT_MAX), expected]).fetchone()
     source_rows, source_keys, violation_count, matched, samples, report_rows, *_ = stats
@@ -113,5 +128,6 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
             examples.append(trace)
     return {
         "key": key, "expected_rows": expected_rows, "source_rows": source_rows, "source_keys": source_keys,
-        "report_rows": report_rows, "violation_count": violation_count, "examples": examples,
+        **({"scope": GROUP_SCOPE, "input_rows": report_rows} if before_group_by else {"report_rows": report_rows}),
+        "violation_count": violation_count, "examples": examples,
     }
