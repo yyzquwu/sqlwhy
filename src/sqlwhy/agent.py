@@ -33,7 +33,7 @@ _SHAPE_HINTS = {
     "set_operation": "Ask the owner for a saved-output diff of the final result.",
     "multiple_joins": "Ask the owner to check one join per step.",
     "join_type": "Only inner and left joins are traceable." + _DIFF_HINT,
-    "join_condition": "Joins require column equalities." + _DIFF_HINT,
+    "join_condition": "Joins require explicit ON column equalities. USING is unsupported." + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression." + _DIFF_HINT,
     "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",
