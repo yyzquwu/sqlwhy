@@ -410,8 +410,13 @@ def test_shape_reason(tmp_path, reason, sql):
 
 @pytest.mark.parametrize("sql, reason, advice", [
     ("SELECT o.id FROM orders o JOIN payments p ON o.id=p.id JOIN payments q ON o.id=q.id",
-     "multiple_joins", ("ON join per SELECT", "USING", "saved-output diff")),
+     "multiple_joins", ("ON join per SELECT", "saved-output diff", "one join per CTE", "needed by later joins")),
+    ("SELECT o.id FROM orders o, payments p, payments q",
+     "multiple_joins", ("Only inner and left joins", "saved-output diff")),
     ("SELECT id + 1 AS id FROM orders WHERE id > 1", "other", ("qualify the column in WHERE",)),
+    ("SELECT id + 1 AS x, x + 1 AS y FROM orders WHERE y > 2", "other", ("down to source columns",)),
+    ("SELECT p.id AS id, count(*) FROM orders o LEFT JOIN payments p USING(id) WHERE id > 1 GROUP BY p.id",
+     "group_by", ("separate query before GROUP BY",)),
     ("SELECT id FROM orders QUALIFY row_number() OVER () = 1", "other", ("before window functions", "not ranks")),
 ])
 def test_refusal_advice(tmp_path, sql, reason, advice):
@@ -420,6 +425,7 @@ def test_refusal_advice(tmp_path, sql, reason, advice):
     with pytest.raises(CheckError) as failure:
         run_checks(folder / "agent.toml", ["after"])
     assert failure.value.reason == reason
+    assert "USING" not in failure.value.hint
     for phrase in advice:
         assert phrase in failure.value.hint
 
@@ -429,6 +435,11 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
     cfg = folder / "agent.toml"
     cfg.write_text(cfg.read_text() + "\nbefore_group_by = true\n")
     sql = folder / "cte_report.sql"
+    sql.write_text("SELECT id FROM orders QUALIFY row_number() OVER () = 1")
+    with pytest.raises(CheckError) as failure:
+        run_checks(cfg, ["after"])
+    assert failure.value.reason == "other"
+    assert "before window functions without before_group_by" in failure.value.hint
     sql.write_text("SELECT count(DISTINCT id) FROM orders o GROUP BY id")
     assert run_checks(cfg, ["after"])["failed_checks"] == 0
     sql.write_text("SELECT count(DISTINCT id) FROM orders o JOIN payments USING (id) GROUP BY id")

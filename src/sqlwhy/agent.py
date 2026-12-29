@@ -10,7 +10,7 @@ from .diff import _diff_scope
 from .engine import _key_columns, _parts
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
-from .query import UnsupportedSQLShape, _PlusMacroError, parse_query
+from .query import UnsupportedSQLShape, _KEEP_COLUMNS, _PlusMacroError, parse_query
 
 MAX_CHECKS = 32
 MAX_NAME = 128
@@ -29,8 +29,8 @@ _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
     "qualify": "QUALIFY refused. " + _WINDOW_HINT,
-    "where_alias": ("Column and alias share a name? Ask the owner to qualify the column in WHERE "
-                    "or repeat the scalar expression."),
+    "where_alias": ("Column and alias? Ask the owner to qualify the column in WHERE. "
+                    "Alias only? Expand down to source columns."),
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
     "eligible_group": "Ask the owner to set before_group_by = true with an existing source key. Input rows only, not totals.",
@@ -50,7 +50,7 @@ _SHAPE_HINTS = {
     "window_function": _WINDOW_HINT,
     "invalid_key": "Ask the owner for distinct existing key columns on the leftmost source table.",
     "set_operation": _DIFF_HINT,
-    "multiple_joins": "One ON join per SELECT or all USING for same-named keys. No SQL edits for diff. " + _DIFF_HINT,
+    "multiple_joins": "One ON join per SELECT is supported. No SQL edits needed for diff. " + _DIFF_HINT,
     "join_type": _DETAIL_HINTS["join_type"],
     "join_condition": "Joins require ON column equalities or USING with shared names. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
@@ -61,6 +61,8 @@ _SHAPE_HINTS = {
     "other": "Cannot trace this query shape. " + _DIFF_HINT,
 }
 _INPUT_HINTS = {
+    "qualify": ("QUALIFY refused. Ask the owner for a query before window functions without before_group_by. "
+                "Rows only, not ranks."),
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
     "mixed": "Ask the owner for a separate ungrouped query with one join per CTE without before_group_by.",
@@ -197,9 +199,13 @@ def run_checks(project, names=None, *, limit=3) -> dict:
 
 def _audit_hint(err, reason, args):
     detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
+    if reason == "multiple_joins" and not detail:
+        split = ("a separate ungrouped query with one join per CTE without before_group_by"
+                 if args.get("before_group_by") else "one join per CTE")
+        return f"{_SHAPE_HINTS[reason]} Alternatively, ask the owner for {split}. {_KEEP_COLUMNS}"
     hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
     if args.get("before_group_by"):
-        if detail == "qualify":
+        if detail == "qualify_group":
             return "Cannot trace QUALIFY. " + _INPUT_HINTS["window_function"]
         return _INPUT_HINTS.get(detail or reason, hint)
     if reason == "group_by" and "sql" in args:

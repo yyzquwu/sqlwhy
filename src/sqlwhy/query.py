@@ -173,11 +173,11 @@ def _unparen(node):
 
 
 _ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
-_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. For multiple INNER or LEFT joins, "
-             "use USING on every join when the key columns have the same names on both sides. "
+_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. "
              "Compare saved outputs with diff without rewriting the report.")
-_WHERE_ALIAS = ("An unqualified WHERE name matches a SELECT alias. If the name is both a column and an alias, "
-                "qualify the column in WHERE. For a scalar alias, repeat its expression in WHERE.")
+_KEEP_COLUMNS = "Keep every column needed by later joins under a unique name."
+_WHERE_ALIAS = ("A name in WHERE matches a SELECT alias. If the name is both a column and an alias, "
+                "qualify the column in WHERE. For an alias alone, expand it down to source columns.")
 
 
 def _check_on(node):
@@ -291,11 +291,15 @@ def _join_kind(join, reason):
                                   _hint="natural" if join.method == "NATURAL" else "join_type")
     if _extra(join, {"this", "side", "kind", "on", "using"}):
         raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason=reason, _hint="join_type")
-    if (join.side, join.kind) in {("", ""), ("", "INNER")}:
+    # SQLGlot represents a comma as a join without a kind or condition.
+    kind = join.kind
+    if not kind and not join.side and not join.args.get("on") and not join.args.get("using"):
+        kind = "CROSS"
+    if (join.side, kind) in {("", ""), ("", "INNER")}:
         return "inner"
-    if (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
+    if (join.side, kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
         return "left"
-    name = " ".join(part for part in (join.side, join.kind, "JOIN") if part)
+    name = " ".join(part for part in (join.side, kind, "JOIN") if part)
     raise UnsupportedSQLShape(f"{name} is unsupported. Only INNER JOIN and LEFT JOIN are supported",
                               reason=reason, _hint="right" if join.side == "RIGHT" else "join_type")
 
@@ -372,10 +376,12 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     extra = _extra(stmt, allowed)
     if extra:
         if extra == "QUALIFY":
-            advice = ("Check a separate query before GROUP BY without --before-group-by."
-                      if before_group_by else "Check a separate query before window functions.")
+            grouped = before_group_by and stmt.args.get("group")
+            boundary = "GROUP BY" if grouped else "window functions"
+            flag = " without --before-group-by" if before_group_by else ""
+            advice = f"Check a separate query before {boundary}{flag}."
             raise UnsupportedSQLShape(f"QUALIFY is unsupported. {advice} This checks input rows only, not ranks.",
-                                      _hint="qualify")
+                                      _hint="qualify_group" if grouped else "qualify")
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         hint = "limit" if limited else None
@@ -399,7 +405,9 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise _using_syntax(join_reason)
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
-        raise UnsupportedSQLShape(_ON_LIMIT, reason="multiple_joins")
+        split = ("Alternatively, check a separate ungrouped query with one join per CTE without --before-group-by."
+                 if before_group_by else "Alternatively, put one join per CTE.")
+        raise UnsupportedSQLShape(f"{_ON_LIMIT} {split} {_KEEP_COLUMNS}", reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         advice = ("Diff saved totals, or check a separate ungrouped query with one join per CTE without --before-group-by."
                   if before_group_by else "Use one join per CTE.")
@@ -495,6 +503,9 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         where_sql=where_sql, where_columns=where_columns, where_expr=where.this if where else None,
         base_qualified=len(base.parts) > 1,
     )
+    # The agent's GROUP BY eligibility probe cannot verify these bindings.
+    if identities and before_group_by and connection is None:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
     # Ordered traces reparse the already bound query without a connection.
     if identities and connection is not None:
         _check_where_aliases(connection, prefix, plan, identities, names)
