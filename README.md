@@ -2,7 +2,7 @@
 
 Two orders go into a DuckDB query. Two rows come out. The row count looks right, but both rows belong to order 41.
 
-I built **sqlwhy** to find the join or filter where a key gained or lost rows. You can audit a report, trace one ID through a chain of common table expressions (CTEs), or [compare totals](#compare-two-report-outputs) with `--value MEASURE`. A key-only diff counts rows per key and misses changed totals.
+I built **sqlwhy** to find the join or filter where a key gained or lost rows. You can audit a report, trace one ID through a chain of common table expressions (CTEs), or compare saved outputs when all you have is a pair of files.
 
 ## Try the two-order example
 
@@ -35,7 +35,7 @@ python -m pip install sqlwhy
 sqlwhy demo flat-counts
 ```
 
-The package pins DuckDB to `>=1.5.6,<1.6`. If your application runs a different version, export CSV or Parquet and use an isolated environment or `uvx` with `--value MEASURE` for totals. A key-only diff counts rows per key and misses changed totals.
+The package pins DuckDB to `>=1.5.6,<1.6`. If your application runs a different version, export CSV or Parquet and use an isolated environment or `uvx` for the comparison.
 
 ## Check an agent's SQL change
 
@@ -108,7 +108,7 @@ sqlwhy audit report.sql --db warehouse.duckdb --key o.id --expect-rows 1
 
 For an ordinary audit, choose a key from the leftmost table and carry it through each SELECT under a unique output name. A direct rename like `o.id AS order_id` works. The expectation applies **per distinct source key**. Three source rows with the same ID that all survive count as three. All NULL keys form one group. A missing output key counts as zero. An empty source has no keys to check.
 
-**Not in 2.3.0 yet.** That version silently keeps only the last repeated flag. For stock kept per SKU and site, use `--key sku --key site` or trace one pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python, with a matching list of trace values. Each column must come from the leftmost table. NULL matches NULL in its own position. For grouped totals use `--key sku --key site --value MEASURE` with one `--after-key` per column if renamed. A key-only diff counts rows per pair and misses changed totals.
+**Not in 2.3.0 yet.** That version silently keeps only the last repeated flag. For stock kept per SKU and site, use `--key sku --key site` or trace one pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python, with a matching list of trace values. Each column must come from the leftmost table. NULL matches NULL in its own position. Diffs accept the same syntax with one `--after-key` per column if renamed. Add `--value MEASURE` for grouped totals.
 
 I use this check when the report has a clear rule for every key. If unpaid orders are supposed to disappear, a one-row expectation for every order would flag legitimate exclusions.
 
@@ -116,7 +116,9 @@ The CLI counts all violations in one snapshot and explains up to five failing ke
 
 ### Check rows before GROUP BY
 
-Expect 1 only when every source order should reach GROUP BY exactly once, even if only the customer appears in the output. For intentional exclusions such as a date window, compare the grouped value with a trusted output using `--value MEASURE` because a key-only diff counts rows per key and misses changed totals.
+If a report sums orders by customer, use `--before-group-by` to catch orders lost or duplicated by a join or filter. Choose the order ID from the leftmost table as the key, even if only the customer ID appears in the output. **A pass says nothing about totals.**
+
+Expect 1 only when every source order should reach GROUP BY exactly once. If a filter removes rows on purpose, such as a date window, [compare the grouped value](#compare-two-report-outputs) with a trusted output instead.
 
 ```sh
 sqlwhy audit revenue.sql --db warehouse.duckdb --key order_id --expect-rows 1 --before-group-by
