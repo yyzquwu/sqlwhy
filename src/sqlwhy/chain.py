@@ -16,7 +16,8 @@ class ChainStep:
     _sql: str
     _prefix_end: int
     _start: int
-    lookup_base: str | None = None
+    is_lookup: bool = False
+    lookup_cte: str | None = None
 
     @property
     def prefix_sql(self) -> str:
@@ -31,15 +32,12 @@ def _label(name):
     return "Final SELECT" if name is None else f"CTE {name!r}"
 
 
-def _step(sql, start, end, prefix_end, name, connection, check_plus, *, imports=False):
+def _step(sql, start, end, prefix_end, name, connection, check_plus):
     try:
         prefix = sql[:prefix_end] + "\n" if prefix_end else ""
         query = parse_query(sql[start:end], connection=connection, prefix=prefix, check_plus=check_plus,
                             defer_using=True)
     except ValueError as err:
-        if imports:
-            # 2.4.0 refused the second independent import with reason cte.
-            raise UnsupportedSQLShape(f"{_label(name)}: {err}", reason="cte") from err
         raise _with_context(err, f"{_label(name)}: {err}") from err
     return ChainStep(name, query, sql, prefix_end, start)
 
@@ -71,36 +69,14 @@ def _body_end(tokens, start, name):
     raise ValueError(f"{_label(name)}: missing closing parenthesis")
 
 
-def _is_import(step, names):
-    query = step.query
-    return (query.base_name.translate(_FOLD) not in names
-            and query.base_alias.translate(_FOLD) not in names - {step.name.translate(_FOLD)}
-            and not query.joins
-            and query.where_sql is None and query.order_start is None)
+def _is_import(q):
+    return not q.joins and q.where_sql is None and q.order_start is None
 
 
-def _predecessor_error(step, previous):
-    return UnsupportedSQLShape(
-        f"{_label(step.name)}: FROM must reference preceding CTE {previous!r}, got {step.query.base_sql}",
-        reason="cte",
-    )
-
-
-def _join_imports(first, second, joined, names):
-    # Keep both declarations in the original prefix, but follow only the
-    # left input for source counts, key propagation and example traces.
-    query = joined.query
-    source, lookup = first, second
-    if query.base_name.translate(_FOLD) == second.name.translate(_FOLD):
-        source, lookup = second, first
-    left, right = source.name.translate(_FOLD), lookup.name.translate(_FOLD)
-    if (query.base_qualified or query.base_name.translate(_FOLD) != left
-            or len(query.joins) != 1 or query.right_qualified
-            or query.right_name.translate(_FOLD) != right
-            or query.base_alias.translate(_FOLD) in names - {left}
-            or query.right_alias.translate(_FOLD) in names - {right}):
-        raise _predecessor_error(second, first.name)
-    return source, replace(joined, lookup_base=lookup.query.base_name)
+def _check_alias(step, alias, relation, names):
+    if alias.translate(_FOLD) in names - {relation}:
+        raise UnsupportedSQLShape(f"{_label(step.name)}: Choose a table alias that does not hide another CTE.",
+                                  reason="cte", _hint="alias")
 
 
 def _plan(sql, spans, names, connection):
@@ -108,27 +84,41 @@ def _plan(sql, spans, names, connection):
     previous = None
     # Share a successful catalog check only within this report.
     check_plus = cache(_check_plus_macro)
-    imports = False
+    imports = {}
     for index, span in enumerate(spans):
-        step = _step(sql, *span, connection, check_plus, imports=imports)
-        if imports and index == 2:
-            steps = list(_join_imports(*steps, step, names))
-            previous = step.name
-            continue
+        step = _step(sql, *span, connection, check_plus)
         q = step.query
         label = _label(step.name)
         base = q.base_name.translate(_FOLD)
-        if previous is None:
-            if not q.base_qualified and base in names:
-                raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}. Qualify the physical table.",
+        if imports and index == 2:
+            if len(q.joins) > 1:
+                raise UnsupportedSQLShape(f"{label}: Join the two imports once. Move extra joins to later CTEs.",
+                                          reason="multiple_joins")
+            right = q.right_name.translate(_FOLD) if q.joins else None
+            if q.base_qualified or q.right_qualified or {base, right} != imports.keys():
+                raise UnsupportedSQLShape(f"{label}: Join the two import CTEs once using their unqualified names.",
                                           reason="cte")
-        elif q.base_qualified or base != previous.translate(_FOLD):
-            if index == 1 and len(spans) >= 4 and _is_import(steps[0], names) and _is_import(step, names):
-                imports = True
-            else:
-                raise _predecessor_error(step, previous)
+            _check_alias(step, q.base_alias, base, names)
+            _check_alias(step, q.right_alias, right, names)
+            # Bind both imports in declaration order, tracing only the left input.
+            lookup = imports[right]
+            steps[lookup] = replace(steps[lookup], is_lookup=True)
+            step = replace(step, lookup_cte=steps[lookup].name)
+        elif previous is None or q.base_qualified or base != previous.translate(_FOLD):
+            physical = q.base_qualified or base not in names
+            if not physical and (previous is None or (step.name and base == step.name.translate(_FOLD))):
+                raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}. Qualify the physical table.",
+                                          reason="cte", _hint="qualify")
+            if index == 1 and physical and len(spans) >= 4 and _is_import(steps[0].query) and _is_import(q):
+                for i, item in enumerate((steps[0], step)):
+                    name = item.name.translate(_FOLD)
+                    _check_alias(item, item.query.base_alias, name, names)
+                    imports[name] = i
+            elif previous is not None:
+                raise UnsupportedSQLShape(
+                    f"{label}: FROM must reference preceding CTE {previous!r}, got {q.base_sql}", reason="cte")
         for join in q.joins:
-            if join.right_qualified or join.right_name.translate(_FOLD) not in names:
+            if step.lookup_cte or join.right_qualified or join.right_name.translate(_FOLD) not in names:
                 continue
             raise UnsupportedSQLShape(f"{label}: JOIN must use a physical lookup table, got CTE {join.right_name!r}",
                                       reason="cte")

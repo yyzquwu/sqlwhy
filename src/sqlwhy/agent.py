@@ -37,6 +37,8 @@ _DETAIL_HINTS = {
     "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
     "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
     "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
+    "qualify": "Ask the owner for a schema-qualified table name when a physical table shares a CTE name.",
+    "alias": "Ask the owner to choose table aliases that do not hide other CTE names.",
     "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
     "plus": _PlusMacroError.message + " " + _DIFF_HINT,
 }

@@ -361,7 +361,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise _using_syntax(join_reason)
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
-        raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
+        raise UnsupportedSQLShape("Use one JOIN per CTE for ON conditions.", reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         advice = ("Diff saved totals, or check a separate ungrouped query with one join per CTE without --before-group-by."
                   if before_group_by else "Use one join per CTE.")

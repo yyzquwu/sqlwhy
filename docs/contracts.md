@@ -73,7 +73,7 @@ Audit keys refer to columns on the leftmost source before any rename. Diff keys 
 
 ## Join rules
 
-Ordinary chains may begin with two independent single-table projections (including `*`) without filters, joins or ordering, then a third CTE joining them once with ON or USING. In either declaration order the left import supplies the source key and source stage, and the join stage identifies the right import in `lookup_cte`.
+Ordinary chains may begin with two independent single-table projections (including `*`) without filters, joins or ordering, then a third CTE joining them once with ON or USING. In either declaration order the left import supplies the source key and source stage, and the join stage identifies the right import in `lookup_cte`. Only unqualified table names can reference CTEs, so qualify a physical table that shares its import name (for example, `orders AS (SELECT * FROM main.orders)`).
 
 Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. To mix ON and USING, split the joins into linear CTEs and give duplicate names unique aliases. For NATURAL joins, list the shared columns explicitly in USING.
 

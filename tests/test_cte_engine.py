@@ -63,18 +63,31 @@ def test_imports_follow_the_join_left_side(con, lookup_first, join):
     ("payments WHERE id > 0", "a.id FROM a JOIN b USING (id)"),
     ("payments ORDER BY id", "a.id FROM a JOIN b USING (id)"),
     ("payments JOIN shipped USING (id)", "a.id FROM a JOIN b USING (id)"),
-    ("payments", "b.id FROM a JOIN b USING (id)"),
     ("payments", "a.id FROM a JOIN a other USING (id)"),
     ("payments", "a.id FROM a JOIN shipped USING (id)"),
     ("payments", "id FROM shipped"),
     ("payments a", "a.id FROM a JOIN b USING (id)"),
 ])
-def test_refuse_other_branches_and_right_keys(con, lookup, body):
+def test_refuse_other_branches(con, lookup, body):
     sql = f"""WITH a AS (SELECT * FROM orders), b AS (SELECT * FROM {lookup}),
               c AS (SELECT {body}) SELECT * FROM c"""
     with pytest.raises(UnsupportedSQLShape) as failure:
         audit_rows(con, sql, "id", 1)
     assert failure.value.reason == "cte"
+
+
+@pytest.mark.parametrize("lookup_first", [False, True])
+def test_qualified_imports_bind_in_declaration_order(con, lookup_first):
+    imports = ['"ORDERS" AS (SELECT * FROM main.orders)', 'payments AS (SELECT * FROM main."Payments")']
+    if lookup_first:
+        imports.reverse()
+    sql = f"WITH {', '.join(imports)}, z AS (SELECT orders.* FROM orders JOIN payments USING(id)) SELECT * FROM z"
+    assert audit_rows(con, sql, "id", 1)["report_rows"] == 5
+    with pytest.raises(duckdb.BinderException, match="CTE 'payments'"):
+        audit_rows(con, sql.replace('* FROM main."Payments"', 'missing FROM main."Payments"'), "id", 1)
+    with pytest.raises(UnsupportedSQLShape, match="CTE 'z'") as failure:
+        audit_rows(con, sql.replace("orders.*", "payments.id"), "id", 1)
+    assert failure.value.reason == "key_projection"
 
 
 def test_cte_audit_and_trace_match_native_sql(con):

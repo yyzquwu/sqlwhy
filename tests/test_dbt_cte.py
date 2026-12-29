@@ -47,9 +47,9 @@ def test_compiled_stg_orders_audit(tmp_path):
     "case, key, projection, rows, diagnostic",
     [
         ("a1", "invoice_id", "source_relation, total_current_payment", [("alpha", 60), ("beta", 40)],
-         r"CTE 'invoice_linked': FROM must reference preceding CTE 'invoices'"),
+         r"CTE 'estimates': Join the two import CTEs"),
         ("a2", "bill_payment_id", "transaction_id, transaction_type", [(2, "credit"), (2, "debit")],
-         r"CTE 'bill_payment_lines': FROM must reference preceding CTE 'bill_payments'"),
+         r"CTE 'accounts': Join the two import CTEs"),
         ("a3", "checkout_id", "code, total_abandoned_checkout_discount_amount", [("save5", 10)],
          r"CTE 'abandoned_checkout'.*WHERE.*COALESCE"),
         ("a5", "ticket_id", "ticket_id, first_resolution_calendar_minutes", [(1, None), (2, 15)],
