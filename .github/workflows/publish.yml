@@ -1,17 +1,17 @@
-name: Publish sqlwhy v2.1.0 to PyPI
+name: Publish sqlwhy v2.2.0 to PyPI
 
 on: workflow_dispatch
 
 permissions: {}
 
 concurrency:
-  group: pypi-sqlwhy-v2.1.0
+  group: pypi-sqlwhy-v2.2.0
   cancel-in-progress: false
 
 env:
   RELEASE_SHA256: |
-    522929657b39bb0c0ef7bcf9b7a7f3926fd4406a1fa23678b2db3adf2747c116  sqlwhy-2.1.0-py3-none-any.whl
-    aaf33a1ed334c736b0de848661e2e85645169343f56073ea290bc711287b164a  sqlwhy-2.1.0.tar.gz
+    87d6995478a6db72143bd1643c251c7ea5d216834c212e7461be80118c4020ed  sqlwhy-2.2.0-py3-none-any.whl
+    95b36d7b6f6d453ebfdeaa9e1bbf22fc1b47e8fd8e39f731eaa0431b57b26cd9  sqlwhy-2.2.0.tar.gz
 
 jobs:
   verify:
@@ -27,10 +27,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=v2.1.0
+          tag=v2.2.0
           commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
             --jq '.object | select(.type == "commit") | .sha')
-          if [[ $commit != 3e7ffde364c36ced96ef705087e682e01d5fb8aa ]]; then
+          if [[ $commit != 713df18b5c9ab8e23ff7e449032041013eb47c55 ]]; then
             echo "::error::$tag does not point to the pinned release commit"
             exit 1
           fi
@@ -43,8 +43,8 @@ jobs:
           fi
 
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir release \
-            --pattern SHA256SUMS.txt --pattern sqlwhy-2.1.0-py3-none-any.whl \
-            --pattern sqlwhy-2.1.0.tar.gz
+            --pattern SHA256SUMS.txt --pattern sqlwhy-2.2.0-py3-none-any.whl \
+            --pattern sqlwhy-2.2.0.tar.gz
           cd release
           if ! printf '%s' "$RELEASE_SHA256" | cmp --silent - SHA256SUMS.txt; then
             echo "::error::The release checksum file differs from the workflow's pins"
@@ -56,10 +56,10 @@ jobs:
         id: stage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sqlwhy-v2.1.0-${{ github.run_attempt }}
+          name: sqlwhy-v2.2.0-${{ github.run_attempt }}
           path: |
-            release/sqlwhy-2.1.0-py3-none-any.whl
-            release/sqlwhy-2.1.0.tar.gz
+            release/sqlwhy-2.2.0-py3-none-any.whl
+            release/sqlwhy-2.2.0.tar.gz
           if-no-files-found: error
 
   publish:
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/sqlwhy/2.1.0/
+      url: https://pypi.org/project/sqlwhy/2.2.0/
     permissions:
       id-token: write
     steps:
@@ -126,7 +126,7 @@ jobs:
               seen = set()
               for item in data["files" if index else "urls"]:
                   name = item["filename"]
-                  if index and not name.startswith(("sqlwhy-2.1.0-", "sqlwhy-2.1.0.")):
+                  if index and not name.startswith(("sqlwhy-2.2.0-", "sqlwhy-2.2.0.")):
                       continue
                   if name not in expected or name in seen:
                       raise SystemExit(f"Unexpected file on {url}: {name}")
@@ -136,12 +136,12 @@ jobs:
               return seen == expected.keys()
 
           while True:
-              release = ready("https://pypi.org/pypi/sqlwhy/2.1.0/json")
+              release = ready("https://pypi.org/pypi/sqlwhy/2.2.0/json")
               index = ready("https://pypi.org/simple/sqlwhy/", index=True)
               if release and index:
                   version = subprocess.run(["uvx", "--refresh", "sqlwhy", "--version"],
                                            stdout=subprocess.PIPE, text=True)
-                  if version.returncode == 0 and version.stdout.strip() == "sqlwhy 2.1.0":
+                  if version.returncode == 0 and version.stdout.strip() == "sqlwhy 2.2.0":
                       break
               time.sleep(5)
           PY
@@ -165,7 +165,7 @@ jobs:
           expect_rows = 1
           TOML
 
-          export AGENT_PACKAGE='sqlwhy[mcp]==2.1.0'
+          export AGENT_PACKAGE='sqlwhy[mcp]==2.2.0'
           agent=(uvx --from "$AGENT_PACKAGE" sqlwhy-agent --project project.toml)
           "${agent[@]}" --describe | jq -se '
             length == 1 and [.[0].tools[].name] == ["list_checks", "run_checks"]'
