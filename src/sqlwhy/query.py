@@ -177,8 +177,6 @@ def _unparen(node):
 
 
 _ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
-_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. "
-             "Compare saved outputs with diff without rewriting the report.")
 _WHERE_ALIAS = ("A name in WHERE matches a SELECT alias. If the name is both a column and an alias, "
                 "qualify the column in WHERE.")
 
@@ -414,7 +412,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise UnsupportedSQLShape("JOIN needs ON or USING.", reason=join_reason, _hint="missing_condition")
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
-        raise UnsupportedSQLShape(_ON_LIMIT, reason="multiple_joins")
+        raise UnsupportedSQLShape("Only one JOIN with ON is supported per SELECT.", reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         raise UnsupportedSQLShape("Mixed ON and USING joins are unsupported.",
                                   reason="multiple_joins", _hint="diff")
@@ -557,7 +555,7 @@ def _projected_keys(plan: Query, key_names, source_names, right_names, output_na
     counts = Counter(names)
     unique = tuple(i for i in matches if counts[names[i]] == 1)
     if not unique:
-        raise UnsupportedSQLShape("Audit found an ambiguous projected source key. Give a direct key projection a unique name.",
+        raise UnsupportedSQLShape("Audit found an ambiguous projected source key.",
                                   reason="key_projection")
     return unique
 

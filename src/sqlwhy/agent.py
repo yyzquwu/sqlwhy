@@ -9,7 +9,7 @@ from .audit import GROUP_SCOPE, _ExampleFailure
 from .diff import _diff_scope
 from .engine import _key_columns, _parts
 from .files import load_sql
-from .project import _INPUT_ERRORS, _CheckFailure, _load_project, _run_checks
+from .project import _CheckFailure, _load_project, _run_checks
 from .query import UnsupportedSQLShape, _PlusMacroError, parse_query
 
 MAX_CHECKS = 32
@@ -30,7 +30,6 @@ _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs
 _DETAIL_HINTS = {
     "qualify": "QUALIFY refused. " + _WINDOW_HINT,
     "where_alias": "Column and alias? Ask the owner to qualify the column in WHERE.",
-    "invalid_sql": "Ask the owner to check SQL syntax, sources and column names in DuckDB.",
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
     "eligible_group": "Ask the owner to set before_group_by = true with an existing source key. Input rows only, not totals.",
@@ -58,9 +57,9 @@ _SHAPE_HINTS = {
     "join_condition": "Joins require ON column equalities or USING with shared names. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
     "expression": "Cannot trace this expression. " + _DIFF_HINT,
-    "key_projection": "Ask the owner for a direct, unchanged source key with a unique output name at each step.",
+    "key_projection": "The source key must pass every step unchanged under a unique name. " + _DIFF_HINT,
     "cte": "Cannot trace this CTE structure. " + _DIFF_HINT,
-    "source": "Ask the owner for a plain table or view without a column alias list.",
+    "source": "Only plain tables and views without a column alias list are traceable. " + _DIFF_HINT,
     "other": "Cannot trace this query shape. " + _DIFF_HINT,
 }
 _INPUT_HINTS = {
@@ -230,7 +229,9 @@ def _execution_error(failure, limit, checks):
         failed_name = failure.name if isinstance(failure, _CheckFailure) else None
         args = next((params for name, _, params in checks if name == failed_name), {})
         hint = _audit_hint(err, reason, args)
-        if reason != "invalid_key" and err._hint not in _INPUT_ERRORS and _DIFF_HINT not in hint:
+        # A wrong key, flag or join needs a correction, not a comparison.
+        wrong_input = reason == "invalid_key" or err._hint in ("no_group", "missing_condition", "using", "using_syntax")
+        if not wrong_input and _DIFF_HINT not in hint:
             hint = _DIFF_HINT + " " + hint
         hint = hint.format(diff=_DIFF_ACTION)
     else:

@@ -220,6 +220,8 @@ def test_grouped_mixed_join_recovery(inputs, capsys):
     ("WITH p AS (SELECT id FROM a), q AS (SELECT x FROM r), "
      "j AS (SELECT p.id FROM p JOIN bridge USING(id) JOIN q USING(x)) SELECT * FROM j", "multiple_joins"),
     ("SELECT id, COALESCE(x, 0) AS m FROM a WHERE m > 0", "other"),
+    ("SELECT id FROM a t(x, id) WHERE id > 0", "source"),
+    ("WITH p AS (SELECT a.id, r.id FROM a LEFT JOIN r ON a.id = r.id) SELECT id FROM p WHERE id > 0", "key_projection"),
 ])
 def test_diff_without_changing_report(tmp_path, monkeypatch, capsys, sql, reason):
     monkeypatch.chdir(tmp_path)
@@ -241,10 +243,11 @@ def test_diff_without_changing_report(tmp_path, monkeypatch, capsys, sql, reason
         run_checks("sqlwhy.toml", ["Report grain"])
     assert failure.value.reason == reason
     assert "Compare saved outputs with diff" in err
-    assert failure.value.hint.startswith("Ask the owner for a saved-output diff")
+    assert "Ask the owner for a saved-output diff" in failure.value.hint
     if "JOIN" in sql:
         assert "qualify the column" not in err + failure.value.hint
-    for unsafe in ("unqualified names", "join the two", "move", "expand", "one join per CTE"):
+    for unsafe in ("unqualified names", "join the two", "move", "expand", "one join per CTE",
+                   "give a direct key", "ask the owner for a direct", "ask the owner for a plain"):
         assert unsafe.lower() not in (err + failure.value.hint).lower()
 
 

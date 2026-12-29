@@ -214,8 +214,9 @@ class AgentCliTests(unittest.TestCase):
                 self.assertNotIn("marker_", str(shape).lower())
                 message = shape.content[0].text
                 self.assertIn("Reason: expression.", message)
-                self.assertIn("check SQL syntax", message)
-                self.assertNotIn("diff", message)
+                self.assertIn("saved-output diff", message)
+                self.assertIn('value = "MEASURE"', message)
+                self.assertIn("misses changed totals", message)
                 self.assertIn("No results. Next includes earlier checks.", message)
                 retry = message.split("Retry after correction: ")[1].split(" Next:")[0]
                 self.assertEqual(json.loads(retry), {"names": ["after"], "limit": 3})
