@@ -408,6 +408,22 @@ def test_shape_reason(tmp_path, reason, sql):
     assert failure.value.retry == {"names": ["after"], "limit": 0}
 
 
+@pytest.mark.parametrize("sql, reason, advice", [
+    ("SELECT o.id FROM orders o JOIN payments p ON o.id=p.id JOIN payments q ON o.id=q.id",
+     "multiple_joins", ("ON join per SELECT", "USING", "saved-output diff")),
+    ("SELECT id + 1 AS id FROM orders WHERE id > 1", "other", ("qualify the column in WHERE",)),
+    ("SELECT id FROM orders QUALIFY row_number() OVER () = 1", "other", ("before window functions", "not ranks")),
+])
+def test_refusal_advice(tmp_path, sql, reason, advice):
+    folder = copytree(DEMO.parent, tmp_path / "audit")
+    (folder / "cte_report.sql").write_text(sql)
+    with pytest.raises(CheckError) as failure:
+        run_checks(folder / "agent.toml", ["after"])
+    assert failure.value.reason == reason
+    for phrase in advice:
+        assert phrase in failure.value.hint
+
+
 def test_grouped_distinct_count_and_using_recovery(tmp_path):
     folder = copytree(DEMO.parent, tmp_path / "audit")
     cfg = folder / "agent.toml"

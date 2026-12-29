@@ -22,11 +22,15 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
          "decreased_keys", "modified_keys", "changed_keys")
 
 _DIFF_HINT = "Ask the owner for {diff}."
+_WINDOW_HINT = "Ask the owner for a separate query before window functions. Check its rows only, not ranks."
 _DIFF_ACTION = ('a saved-output diff. Include the full group key in both outputs (TOML array for multiple columns). '
                 'Nothing besides the key? Compare keys only. In value = "MEASURE", '
                 'replace MEASURE with each relevant total or column, one check each. '
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
+    "qualify": "QUALIFY refused. " + _WINDOW_HINT,
+    "where_alias": ("Column and alias share a name? Ask the owner to qualify the column in WHERE "
+                    "or repeat the scalar expression."),
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
     "group_inputs": "Ask the owner for a separate input query without before_group_by. Rows only, not totals.",
     "eligible_group": "Ask the owner to set before_group_by = true with an existing source key. Input rows only, not totals.",
@@ -43,10 +47,10 @@ _DETAIL_HINTS = {
 _SHAPE_HINTS = {
     "distinct": "Cannot trace DISTINCT. " + _DIFF_HINT,
     "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
-    "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
+    "window_function": _WINDOW_HINT,
     "invalid_key": "Ask the owner for distinct existing key columns on the leftmost source table.",
     "set_operation": _DIFF_HINT,
-    "multiple_joins": "Ask the owner to check one join per step.",
+    "multiple_joins": "One ON join per SELECT or all USING for same-named keys. No SQL edits for diff. " + _DIFF_HINT,
     "join_type": _DETAIL_HINTS["join_type"],
     "join_condition": "Joins require ON column equalities or USING with shared names. " + _DIFF_HINT,
     "aggregate": "Ask the owner to check input rows separately from aggregates.",
@@ -59,7 +63,6 @@ _SHAPE_HINTS = {
 _INPUT_HINTS = {
     "window_function": "Ask the owner for a query before GROUP BY without before_group_by. Input rows only, not window ranks.",
     "aggregate": "Ask the owner for a separate input query without before_group_by to check rows before aggregates.",
-    "multiple_joins": "Ask the owner to check one join per step without before_group_by.",
     "mixed": "Ask the owner for a separate ungrouped query with one join per CTE without before_group_by.",
 }
 
@@ -196,6 +199,8 @@ def _audit_hint(err, reason, args):
     detail = "plus" if isinstance(err, _PlusMacroError) else err._hint
     hint = _DETAIL_HINTS.get(detail, _SHAPE_HINTS[reason])
     if args.get("before_group_by"):
+        if detail == "qualify":
+            return "Cannot trace QUALIFY. " + _INPUT_HINTS["window_function"]
         return _INPUT_HINTS.get(detail or reason, hint)
     if reason == "group_by" and "sql" in args:
         # Check the whole shape, including CTEs and joins, without executing the report.

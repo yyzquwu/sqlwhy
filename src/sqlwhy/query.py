@@ -173,6 +173,11 @@ def _unparen(node):
 
 
 _ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
+_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. For multiple INNER or LEFT joins, "
+             "use USING on every join when the key columns have the same names on both sides. "
+             "Compare saved outputs with diff without rewriting the report.")
+_WHERE_ALIAS = ("An unqualified WHERE name matches a SELECT alias. If the name is both a column and an alias, "
+                "qualify the column in WHERE. For a scalar alias, repeat its expression in WHERE.")
 
 
 def _check_on(node):
@@ -305,6 +310,36 @@ def _bind_using(connection, plan, prefix):
                                   reason="join_condition", _hint="using") from err
 
 
+def _identity_alias(expressions, name, tokens):
+    column = expressions[0]
+    if len(expressions) != 1 or not _column(column) or column.name.translate(_FOLD) != name:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
+    # SQLGlot drops unary +, including inside parentheses.
+    start = column.parts[0].meta["start"]
+    previous = next(t for t in reversed(tokens) if t.start < start and t.token_type != TT.L_PAREN)
+    if previous.token_type == TT.PLUS:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
+    return column
+
+
+def _check_where_aliases(connection, prefix, plan, columns, table_names):
+    # Bind without SELECT aliases. DuckDB accepts the projected column grouped by
+    # the bare name only when both bind to the same column, even across USING.
+    source = f"FROM {plan.base_sql} {plan.join_sql or ''}"
+    try:
+        # A bare table alias can also bind to the entire row as a STRUCT.
+        possible_rows = table_names.intersection(c.name.translate(_FOLD) for c in columns)
+        if possible_rows:
+            fields = connection.execute(f"DESCRIBE {prefix}SELECT * {source}").fetchall()
+            if possible_rows.difference(row[0].translate(_FOLD) for row in fields):
+                raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
+        for column in columns:
+            connection.execute(f"DESCRIBE {prefix}SELECT {_render(column)} "
+                               f"{source} GROUP BY {_render(column.this)}")
+    except duckdb.Error:
+        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias") from None
+
+
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
                 before_group_by=False, defer_using=False) -> Query:
     """Extract one SELECT while preserving the original join and filter semantics."""
@@ -336,6 +371,11 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     allowed.update({"group", "having"} if before_group_by else {"order"})
     extra = _extra(stmt, allowed)
     if extra:
+        if extra == "QUALIFY":
+            advice = ("Check a separate query before GROUP BY without --before-group-by."
+                      if before_group_by else "Check a separate query before window functions.")
+            raise UnsupportedSQLShape(f"QUALIFY is unsupported. {advice} This checks input rows only, not ranks.",
+                                      _hint="qualify")
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         hint = "limit" if limited else None
@@ -359,7 +399,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise _using_syntax(join_reason)
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
-        raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
+        raise UnsupportedSQLShape(_ON_LIMIT, reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
         advice = ("Diff saved totals, or check a separate ungrouped query with one join per CTE without --before-group-by."
                   if before_group_by else "Use one join per CTE.")
@@ -385,11 +425,11 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
 
     if not stmt.expressions:
         raise ValueError("SELECT must have a projection")
-    aliases = set()
+    aliases = {}
     for proj in stmt.expressions:
         expr = proj
         if isinstance(proj, exp.Alias):
-            aliases.add(proj.alias.translate(_FOLD))
+            aliases.setdefault(proj.alias.translate(_FOLD), []).append(_unparen(proj.this))
             expr = proj.this
         if before_group_by:
             continue  # Already validated. Keep aliases for the WHERE guard.
@@ -404,11 +444,12 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
 
     where = stmt.args.get("where")
     where_columns = ()
+    identities = []
     if where:
         _scalar(where.this, "WHERE", sql)
         cols = list(where.find_all(exp.Column, bfs=False))
-        if any(not c.table and c.name.translate(_FOLD) in aliases for c in cols):
-            raise UnsupportedSQLShape("WHERE may not reference an unqualified SELECT alias")
+        for name in {c.name.translate(_FOLD) for c in cols if not c.table} & aliases.keys():
+            identities.append(_identity_alias(aliases[name], name, tokens))
         where_columns = tuple(dict.fromkeys(map(_render, cols)))
 
     order = stmt.args.get("order")
@@ -454,6 +495,9 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         where_sql=where_sql, where_columns=where_columns, where_expr=where.this if where else None,
         base_qualified=len(base.parts) > 1,
     )
+    # Ordered traces reparse the already bound query without a connection.
+    if identities and connection is not None:
+        _check_where_aliases(connection, prefix, plan, identities, names)
     if not defer_using:
         _bind_using(connection, plan, prefix)
     return plan

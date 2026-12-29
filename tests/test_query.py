@@ -7,6 +7,20 @@ import pytest
 from sqlwhy.query import UnsupportedSQLShape, parse_query
 
 
+def test_where_alias_must_bind_to_the_same_column():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t(id INT, k INT)")
+        con.execute("CREATE TABLE u(id INT, k INT)")
+        con.execute("CREATE TABLE v(k INT)")
+        parse_query("SELECT id AS id FROM t WHERE id > 1", connection=con)
+        parse_query("SELECT t.id AS ID FROM t LEFT JOIN u USING(id) WHERE id > 1", connection=con)
+        for body in ("u.id AS id FROM t LEFT JOIN u USING(id)",
+                     "t.id AS id FROM t JOIN u ON t.k = u.k",
+                     "id AS id, k AS ID FROM t", "+id AS id FROM t", "id AS id FROM v id"):
+            with pytest.raises(UnsupportedSQLShape, match="both a column and an alias"):
+                parse_query(f"SELECT {body} WHERE id > 1", connection=con)
+
+
 def test_plain_select_and_trailing_comment():
     sql = """-- report
     SELECT * FROM main."Order Detail" AS "order ""row"
