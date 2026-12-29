@@ -12,17 +12,23 @@ from ._logging import suppress_sqlglot_logs
 from .audit import GROUP_SCOPE, audit_rows
 from .demo import DEMOS, open_demo, trace_flat_counts
 from .diff import _diff_scope, diff_rows
-from .engine import trace_row
+from .engine import _KEY, trace_row
 from .files import load_sql, open_db, open_tables
 from .project import check_project
 from .query import UnsupportedSQLShape
 
-_DIFF_GUIDE = "A key-only diff counts rows per key and misses changed totals."
+_DIFF_GUIDE = ("Repeat --key for each output key column, e.g. --key sku --key site. "
+               "A key-only diff counts rows per key and misses changed totals.")
 STATUSES = ("present", "removed", "source_absent")
 
 
 def _trace_arg(arg):
-    key, sep, raw = arg.partition("=")
+    # An equals sign inside a quoted identifier belongs to the name.
+    arg = arg.lstrip()
+    match = _KEY.match(arg)
+    split = match.end() if match else 0
+    suffix, sep, raw = arg[split:].partition("=")
+    key = arg[:split] + suffix
     if not sep or not key.strip():
         raise argparse.ArgumentTypeError("expected KEY=VALUE, such as orders.id=42")
     if raw.startswith('"'):
@@ -78,8 +84,8 @@ def _parser(command):
         parser.add_argument("before", help="baseline table or view")
         parser.add_argument("after", help="candidate table or view")
         _inputs(parser)
-        parser.add_argument("--key", required=True, help="baseline key column (same name on both sides by default)")
-        parser.add_argument("--after-key", help="candidate key column if renamed")
+        parser.add_argument("--key", action="append", required=True, help="baseline key column (same name on both sides by default)")
+        parser.add_argument("--after-key", action="append", help="if renamed, repeat for every candidate key column in order")
         parser.add_argument("--value", help="compare values in this column within each key, including duplicates")
         parser.add_argument("--limit", type=_nonnegative_int, default=5, help="maximum examples (default: 5)")
         parser.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -120,10 +126,10 @@ def _parser(command):
         parser.add_argument("sql_file", metavar="QUERY.sql", type=Path, help="UTF-8 SQL file")
         _inputs(parser)
         if audit:
-            parser.add_argument("--key", required=True, metavar="COLUMN", help="key column on the leftmost table")
+            parser.add_argument("--key", action="append", required=True, metavar="COLUMN", help="key column on the leftmost table")
             parser.add_argument("--before-group-by", action="store_true", help=GROUP_SCOPE)
         else:
-            parser.add_argument("--trace", required=True, metavar="KEY=VALUE", type=_trace_arg,
+            parser.add_argument("--trace", action="append", required=True, metavar="KEY=VALUE", type=_trace_arg,
                                 help="source key and value (NULL for SQL NULL, double quotes for text)")
     if audit or demo:
         parser.add_argument("--limit", metavar="N", type=_nonnegative_int,
@@ -146,8 +152,14 @@ _CONTROL_ESCAPES = {
 _CONTROL_ESCAPES[13] = r"\r"
 
 
+def _one_or_many(items):
+    return items[0] if items and len(items) == 1 else items
+
+
 def _display(text):
     """Keep line breaks and tabs readable without allowing terminal control sequences."""
+    if isinstance(text, list):
+        return _literal(text)
     return text.replace("\r\n", "\n").translate(_CONTROL_ESCAPES)
 
 
@@ -315,17 +327,21 @@ def main(argv=None):
         with con:
             con.execute("BEGIN TRANSACTION READ ONLY")
             if command == "diff":
-                result = diff_rows(con, args.before, args.after, args.key, after_key=args.after_key,
+                result = diff_rows(con, args.before, args.after, _one_or_many(args.key),
+                                   after_key=_one_or_many(args.after_key),
                                    value=args.value, limit=args.limit)
             elif audit or cte_demo:
-                result = audit_rows(con, sql, "o.id" if cte_demo else args.key,
+                result = audit_rows(con, sql, "o.id" if cte_demo else _one_or_many(args.key),
                                     1 if args.expect_rows is None else args.expect_rows,
                                     limit=5 if args.limit is None else args.limit,
                                     before_group_by=audit and args.before_group_by)
             elif flat:
                 result = trace_flat_counts(con)
             else:
-                key, value = ("o.id", 42) if demo else args.trace
+                if demo or len(args.trace) == 1:
+                    key, value = ("o.id", 42) if demo else args.trace[0]
+                else:
+                    key, value = zip(*args.trace, strict=True)
                 result = trace_row(con, sql, key, value)
             con.commit()
     except (OSError, ValueError, duckdb.Error) as err:

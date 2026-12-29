@@ -2,41 +2,77 @@
 
 from .chain import _label, parse_chain
 from .engine import (
-    _bind_chain, _columns, _cte_name, _key_column, _prepare_chain_trace, _prepare_trace,
-    _temporal_sql, _trace, _trace_chain,
+    Key, _KEY_TYPES, _bind_chain, _columns, _cte_name, _json, _key_columns, _key_metadata,
+    _prepare_chain_trace, _prepare_trace, _temporal_sql, _trace, _trace_chain,
 )
 from .query import UnsupportedSQLShape, _FOLD, parse_query, projected_key
 
 GROUP_SCOPE = "GROUP BY input rows only (separate count per source key). Excludes totals, HAVING and grouped rows."
-_KEY_TYPES = {
-    "boolean", "tinyint", "smallint", "integer", "bigint", "hugeint",
-    "utinyint", "usmallint", "uinteger", "ubigint", "uhugeint", "decimal",
-    "float", "double", "varchar", "blob", "uuid", "date", "timestamp",
-}
 _BIGINT_MAX = 2**63 - 1
 
 
-def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=()):
+def _check_types(types, label=""):
+    for kind in types:
+        if kind.id not in _KEY_TYPES:
+            raise ValueError(f"{label}Audit does not support key type {kind}.")
+
+
+def _sample_sql(keys, types):
+    # Keep the single-key aggregation and its projection identical to the scalar plan.
+    if len(keys) == 1:
+        kind = types[0].id
+        sample = "k"
+        if kind == "varchar":
+            sample = "system.main.decode(system.main.min(system.main.encode(k)) FILTER (WHERE is_source))"
+        display = _temporal_sql("sample_value", kind) if kind in ("date", "timestamp") else "sample_value"
+        return f"{sample} AS sample_value,", display
+
+    # For collated strings choose one actual source spelling for the whole tuple.
+    # Independent minima could construct a combination that never occurred.
+    text = [k for k, kind in zip(keys, types, strict=True) if kind.id == "varchar"]
+    sample = ""
+    if text:
+        encoded = ", ".join(f"system.main.encode({k})" for k in text)
+        if len(text) > 1:
+            encoded = f"system.main.row({encoded})"
+        sample = f"system.main.min({encoded}) FILTER (WHERE is_source) AS spelling,"
+    parts = []
+    for k, kind in zip(keys, types, strict=True):
+        if kind.id == "varchar":
+            field = "spelling" if len(text) == 1 else f"system.main.struct_extract_at(spelling, {text.index(k) + 1})"
+            parts.append(f"system.main.decode({field})")
+        elif kind.id in ("date", "timestamp"):
+            parts.append(_temporal_sql(k, kind.id))
+        else:
+            parts.append(k)
+    return sample, f"system.main.row({', '.join(parts)})"
+
+
+def _audit_sql(plan, key_col, indices, width, types, statement_sql=None, relations=()):
     report = _cte_name("report", plan, relations)
     counts = _cte_name("counts", plan, relations)
     totals = _cte_name("totals", plan, relations)
     columns = ", ".join(f"c{i}" for i in range(width))
-    sample = "system.main.decode(system.main.min(system.main.encode(k)) FILTER (WHERE is_source))" if kind == "varchar" else "k"
-    display = _temporal_sql("sample_value", kind) if kind in ("date", "timestamp") else "sample_value"
+    keys = ["k"] if len(types) == 1 else [f"k{i}" for i in range(len(types))]
+    group = ", ".join(keys)
+    order = ", ".join(f"{k} ASC NULLS FIRST" for k in keys)
+    source = ", ".join(f"{col} AS {k}" for col, k in zip(key_col, keys, strict=True))
+    output = ", ".join(f"c{i}" for i in indices)
+    sample, display = _sample_sql(keys, types)
     # The column counts force DuckDB to evaluate the original projection, including fallible casts.
     return f"""
         WITH {report}({columns}) AS MATERIALIZED (
             {statement_sql or plan.statement_sql}
         ), {counts} AS (
-            SELECT k, {sample} AS sample_value,
+            SELECT {group}, {sample}
                    system.main.count(*) FILTER (WHERE is_source) AS source_rows,
                    system.main.count(*) FILTER (WHERE NOT is_source) AS output_rows
             FROM (
-                SELECT {key_col} AS k, TRUE AS is_source FROM {plan.base_sql}
+                SELECT {source}, TRUE AS is_source FROM {plan.base_sql}
                 UNION ALL
-                SELECT c{index}, FALSE FROM {report}
+                SELECT {output}, FALSE FROM {report}
             ) AS all_rows
-            GROUP BY k
+            GROUP BY {group}
             HAVING system.main.count(*) FILTER (WHERE is_source) > 0
         ), {totals} AS (
             SELECT system.main.count(*) AS report_rows, system.main.count(COLUMNS(*)) FROM {report}
@@ -44,8 +80,8 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
         SELECT source_rows, source_keys, violation_count, matched_report_rows,
                (SELECT system.main.list(
                     system.main.struct_pack(value := {display}, source_rows := source_rows, output_rows := output_rows)
-                    ORDER BY k ASC NULLS FIRST)
-                FROM (SELECT * FROM {counts} WHERE output_rows <> ? ORDER BY k ASC NULLS FIRST LIMIT ?)),
+                    ORDER BY {order})
+                FROM (SELECT * FROM {counts} WHERE output_rows <> ? ORDER BY {order} LIMIT ?)),
                {totals}.*
         FROM (
             SELECT coalesce(system.main.sum(source_rows), 0) AS source_rows, system.main.count(*) AS source_keys,
@@ -56,7 +92,7 @@ def _audit_sql(plan, key_col, index, width, kind, statement_sql=None, relations=
     """
 
 
-def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 5, *,
+def audit_rows(connection, sql: str, key: Key, expected_rows: int, limit: int = 5, *,
                before_group_by=False, _sample_inputs=True, _key_resolver=None) -> dict:
     """Count all source-key violations and trace at most `limit` examples in key order.
 
@@ -73,42 +109,40 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
         raise ValueError("before_group_by must be a boolean.")
     steps = None if before_group_by else parse_chain(sql, connection=connection)
     if steps is not None:
-        chain = _bind_chain(connection, steps, key, _key_resolver or _key_column)
+        chain = _bind_chain(connection, steps, key, _key_resolver or _key_columns)
         base, key_col = chain.steps[0]
-        key_type = chain.key_type
-        if key_type.id not in _KEY_TYPES:
-            raise ValueError(f"{_label(base.name)}: Audit does not support key type {key_type}.")
-        statement = _audit_sql(base.query, key_col, chain.index, chain.width, key_type.id,
+        _check_types(chain.types, f"{_label(base.name)}: ")
+        statement = _audit_sql(base.query, key_col, chain.indices, chain.width, chain.types,
                                steps[-1].statement_sql, chain.relations)
     else:
         plan = parse_query(sql, connection=connection, before_group_by=before_group_by)
-        source_names = _columns(connection, plan.base_sql) if _key_resolver else None
-        key_col = (_key_resolver or _key_column)(plan, key, source_names)
-        key_name, key_type = connection.sql(f"SELECT {key_col} FROM {plan.base_sql}").description[0][:2]
+        source_names = _columns(connection, plan.base_sql) if _key_resolver or not isinstance(key, str) else None
+        key_col = (_key_resolver or _key_columns)(plan, key, source_names)
+        names, types = _key_metadata(connection, plan, key_col)
         if source_names is None:
             source_names = _columns(connection, plan.base_sql)
-        if key_name.translate(_FOLD) not in {name.translate(_FOLD) for name in source_names}:
-            raise ValueError("Audit requires a key column exposed by the source table.")
-        if key_type.id not in _KEY_TYPES:
-            raise ValueError(f"Audit does not support key type {key_type}.")
+            if names[0].translate(_FOLD) not in {name.translate(_FOLD) for name in source_names}:
+                raise ValueError("Audit requires a key column exposed by the source table.")
+        _check_types(types)
 
         if before_group_by:
             # Force evaluation of every grouped projection before counting a separate key stream.
             connection.execute(
                 f"SELECT system.main.count(COLUMNS(*)) FROM ({plan.statement_sql}\n) AS report"
             ).fetchone()
-            inputs = f"SELECT {key_col} FROM {plan.base_sql} {plan.join_sql or ''}"
+            inputs = f"SELECT {', '.join(key_col)} FROM {plan.base_sql} {plan.join_sql or ''}"
             if plan.where_sql:
                 inputs += f"\nWHERE {plan.where_sql}"
-            statement = _audit_sql(plan, key_col, 0, 1, key_type.id, inputs)
+            statement = _audit_sql(plan, key_col, range(len(types)), len(types), types, inputs)
         else:
             report = connection.execute(f"DESCRIBE {plan.statement_sql}").fetchall()
-            index = projected_key(plan, key_name, source_names,
-                                  _columns(connection, plan.right_sql), [col[0] for col in report])
-            if report[index][1] != str(key_type):
+            right = _columns(connection, plan.right_sql)
+            outputs = [col[0] for col in report]
+            indices = [projected_key(plan, name, source_names, right, outputs) for name in names]
+            if any(report[i][1] != str(kind) for i, kind in zip(indices, types, strict=True)):
                 raise UnsupportedSQLShape("Audit requires the projected source key to keep its original type.",
                                           reason="key_projection")
-            statement = _audit_sql(plan, key_col, index, len(report), key_type.id)
+            statement = _audit_sql(plan, key_col, indices, len(report), types)
     expected = min(expected_rows, _BIGINT_MAX + 1)
     stats = connection.execute(statement, [expected, min(limit, _BIGINT_MAX), expected]).fetchone()
     source_rows, source_keys, violation_count, matched, samples, report_rows, *_ = stats
@@ -118,7 +152,7 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
     examples = []
     if samples:
         prepared = (_prepare_chain_trace(connection, chain, sample_inputs=_sample_inputs) if steps is not None
-                    else _prepare_trace(connection, plan, key_col, sample_inputs=_sample_inputs))
+                    else _prepare_trace(connection, plan, sample_inputs=_sample_inputs))
         for sample in samples:
             value = sample["value"]
             trace = (_trace_chain(connection, chain, key, value, prepared) if steps is not None
@@ -127,7 +161,8 @@ def audit_rows(connection, sql: str, key: str, expected_rows: int, limit: int = 
                 raise ValueError("Audit example counts changed or could not be reproduced by the trace.")
             examples.append(trace)
     return {
-        "key": key, "expected_rows": expected_rows, "source_rows": source_rows, "source_keys": source_keys,
+        "key": _json(key), "expected_rows": expected_rows,
+        "source_rows": source_rows, "source_keys": source_keys,
         **({"scope": GROUP_SCOPE, "input_rows": report_rows} if before_group_by else {"report_rows": report_rows}),
         "violation_count": violation_count, "examples": examples,
     }

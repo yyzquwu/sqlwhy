@@ -108,6 +108,8 @@ sqlwhy audit report.sql --db warehouse.duckdb --key o.id --expect-rows 1
 
 For an ordinary audit, choose a key from the leftmost table and carry it through each SELECT under a unique output name. A direct rename like `o.id AS order_id` works. The expectation applies **per distinct source key**. Three source rows with the same ID that all survive count as three. All NULL keys form one group. A missing output key counts as zero. An empty source has no keys to check.
 
+**Not in 2.3.0 yet.** That version silently keeps only the last repeated flag. For stock kept per SKU and site, use `--key sku --key site` or trace one pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python, with a matching list of trace values. Each column must come from the leftmost table. NULL matches NULL in its own position. For grouped totals use `--key sku --key site --value MEASURE` with one `--after-key` per column if renamed. A key-only diff counts rows per pair and misses changed totals.
+
 I use this check when the report has a clear rule for every key. If unpaid orders are supposed to disappear, a one-row expectation for every order would flag legitimate exclusions.
 
 The CLI counts all violations in one snapshot and explains up to five failing keys by default, sorted with NULL first. Use `--limit 0` for totals or `--json` for the full stages of the displayed examples.
@@ -120,7 +122,7 @@ Expect 1 only when every source order should reach GROUP BY exactly once, even i
 sqlwhy audit revenue.sql --db warehouse.duckdb --key order_id --expect-rows 1 --before-group-by
 ```
 
-Use `before_group_by = true` in an audit check or `before_group_by=True` in `audit_rows`. This [input audit](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#optional-group-by-input-audit) requires a single SELECT with a plain final `GROUP BY`. It counts rows before aggregation, including duplicates in the input to `COUNT(DISTINCT column)`.
+Use `before_group_by = true` in an audit check or `before_group_by=True` in `audit_rows`. This [input audit](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#optional-group-by-input-audit) requires a single SELECT with a plain final `GROUP BY`. **Not in 2.3.0 yet.** Input audits accept `COUNT(DISTINCT column)` and still count duplicate input rows.
 
 ## Trace one ID
 
@@ -146,6 +148,8 @@ Export both reports from the same data snapshot. For grouped totals use `--value
 sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key order_id --value MEASURE
 sqlwhy diff previous_discounts current_discounts --db warehouse.duckdb --key code --value discount_amount
 ```
+
+**Not in 2.3.0 yet.** When a key-only diff passes, the text output and the agent’s `scope` field say that values were not compared.
 
 Row order is ignored. Use `--after-key` if the candidate renamed the key. Corresponding columns must have matching supported DuckDB types. Text comparisons use exact UTF-8 bytes.
 
@@ -197,7 +201,7 @@ The caller owns the connection and transaction. The CLI opens `--db` read-only o
 
 Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add one INNER or LEFT equijoin and a row-level WHERE. Joins require explicit `ON` column equalities. `JOIN USING` is unsupported. Stages follow logical SQL order. Compound filters are explained as a whole.
 
-- Audit keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#python).
+- Audit keys, composite trace keys (not in 2.3.0 yet), diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/docs/contracts.md#python).
 - Ordinary audits (including suite checks) and traces accept `ORDER BY` in the final SELECT or a CTE. Sort by columns, output aliases, one-based positions or `ALL`, with optional `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Explicit sort expressions such as `CAST(...)` and `COLLATE` remain unsupported.
 - Only the optional input audit accepts plain `GROUP BY`. Branches, window functions, QUALIFY, SELECT DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
 - The trace measures row survival before projection. Unordered traces skip conversion errors in the SELECT list. With ordering, a standalone trace first evaluates the full report because a sort key can depend on a computed output. DuckDB may push a later filter ahead of an earlier cast, so a CTE can fail in isolation even when the full query succeeds. Try `audit --limit 0` for native totals alone.

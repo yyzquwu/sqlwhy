@@ -62,6 +62,8 @@ def test_generated_functions_resist_shadowing(tmp_path, monkeypatch):
             return (
                 *typed,
                 trace_flat_counts(demo),
+                audit_rows(con, "SELECT * FROM a", ["k", "v"], 0),
+                diff_rows(con, "__sqlwhy_diff", "b", ["k", "v"]),
                 diff_rows(con, "__sqlwhy_diff", "b", "k", value="v"),
                 diff_rows(con, "a", "b", "k", limit=2),
                 trace_row(con, report, "k", None),

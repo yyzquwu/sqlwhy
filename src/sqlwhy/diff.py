@@ -1,8 +1,8 @@
 """Compare the multiplicity of each key in two saved DuckDB relations."""
 import re
 
-from .audit import _BIGINT_MAX, _KEY_TYPES
-from .engine import _ID, _json, _quote, _temporal_sql, _unquote
+from .audit import _BIGINT_MAX
+from .engine import Key, _ID, _KEY_TYPES, _json, _parts, _quote, _temporal_sql, _unquote
 from .query import _FOLD
 
 
@@ -37,9 +37,10 @@ def _display(col, kind):
     return f"system.main.decode({col})" if kind.id == "varchar" else col
 
 
-def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, value=None, limit=5) -> dict:
+def diff_rows(connection, before: str, after: str, key: Key, *, after_key=None, value=None, limit=5) -> dict:
     """Compare saved outputs with value="MEASURE" for grouped totals.
 
+    Pass a list or tuple for a multi-column key.
     A key-only diff counts rows per key and misses changed totals.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
@@ -47,17 +48,33 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
     left, right = _relation(before), _relation(after)
     lc = connection.execute(f"SELECT * FROM {left} LIMIT 0").description
     rc = connection.execute(f"SELECT * FROM {right} LIMIT 0").description
-    lk, lt = _column(lc, key, "key")
-    rk, rt = _column(rc, key if after_key is None else after_key, "key")
-    if lt != rt or str(lt) != str(rt):
-        raise ValueError(f"Diff key types must match: {lt} in {before}, {rt} in {after}.")
+    baseline = _parts(key)
+    candidate = baseline if after_key is None else _parts(after_key)
+    if len(baseline) != len(candidate):
+        raise ValueError("Supply one after_key column per key column, in the same order.")
+    for names in (baseline, candidate):
+        if len({name.translate(_FOLD) for name in names}) != len(names):
+            raise ValueError("Use each diff key column only once.")
+    keys, left_parts, right_parts, displays = [], [], [], []
+    for i, (old, new) in enumerate(zip(baseline, candidate, strict=True)):
+        lk, lt = _column(lc, old, "key")
+        rk, rt = _column(rc, new, "key")
+        if lt != rt or str(lt) != str(rt):
+            raise ValueError(f"Diff key types must match: {lt} in {before}, {rt} in {after}.")
+        alias = f"k{i}"
+        keys.append(alias)
+        left_parts.append(f"{lk} AS {alias}")
+        right_parts.append(rk)
+        displays.append(_display(alias, lt))
+    order = ", ".join(f"{k} ASC NULLS FIRST" for k in keys)
+    key_group = ", ".join(keys)
     counts = "__sqlwhy_diff"
     # Avoid shadowing a supplied table when it appears inside the generated CTE.
     while _quote(counts) in (left.lower(), right.lower()):
         counts += "_"
-    display = _display("k", lt)
-    left_cols, right_cols = f"{lk} AS k", rk
-    group = "k"
+    display = displays[0] if len(keys) == 1 else f"system.main.row({', '.join(displays)})"
+    left_cols, right_cols = ", ".join(left_parts), ", ".join(right_parts)
+    group = key_group
     extra = ""
     if value is not None:
         lv, lvt = _column(lc, value, "value")
@@ -66,7 +83,7 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
             raise ValueError(f"Diff value types must match: {lvt} in {before}, {rvt} in {after}.")
         left_cols += f", {lv} AS v"
         right_cols += f", {rv}"
-        group = "k, v"
+        group += ", v"
     grouped = f"""
         SELECT {group}, system.main.count(*) FILTER (WHERE old) AS b, system.main.count(*) FILTER (WHERE NOT old) AS a
         FROM (SELECT {left_cols}, true AS old FROM {left}
@@ -79,10 +96,10 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
         v = _display("v", lvt)
         record = f"system.main.struct_pack(value := {v}, before_rows := b, after_rows := a)"
         witness = f"system.main.first({record} ORDER BY v ASC NULLS FIRST)"
-        grouped = f"""SELECT k, system.main.sum(b) AS b, system.main.sum(a) AS a, system.main.bool_or(b <> a) AS different,
+        grouped = f"""SELECT {key_group}, system.main.sum(b) AS b, system.main.sum(a) AS a, system.main.bool_or(b <> a) AS different,
                         {witness} FILTER (WHERE b > a) AS lost,
                         {witness} FILTER (WHERE a > b) AS gained
-                      FROM ({grouped}) AS bins GROUP BY k"""
+                      FROM ({grouped}) AS bins GROUP BY {key_group}"""
         changed, values_only = "different", "b = a AND different"
         extra = ", decreased_value := lost, increased_value := gained"
     # ARRAY(SELECT ...) would introduce unqualified array_agg and list_value calls.
@@ -94,8 +111,8 @@ def diff_rows(connection, before: str, after: str, key: str, *, after_key=None, 
                system.main.count(*) FILTER (WHERE {values_only}),
                (SELECT system.main.list(
                     system.main.struct_pack(key := {display}, before_rows := b, after_rows := a{extra})
-                    ORDER BY k ASC NULLS FIRST)
-                FROM (SELECT * FROM {counts} WHERE {changed} ORDER BY k ASC NULLS FIRST LIMIT ?))
+                    ORDER BY {order})
+                FROM (SELECT * FROM {counts} WHERE {changed} ORDER BY {order} LIMIT ?))
         FROM {counts}
     """, [min(limit, _BIGINT_MAX)]).fetchone()
     b, a, added, removed, increased, decreased, modified, examples = result

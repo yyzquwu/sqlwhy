@@ -12,7 +12,7 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 ## Upgrading from 2.1
 
 - Invalid DATE and plain TIMESTAMP strings such as `2024-02-30` now raise `duckdb.ConversionException` (CLI exit 2) even on empty tables, where 2.1 could return `source_absent`.
-- Agents validate audit keys when a check is selected. Missing, malformed, composite or unknown keys return `invalid_key`.
+- Agents validate audit keys when a check is selected. Missing, malformed or unknown keys return `invalid_key`.
 - On [refusal](#agent-errors), read the hint in `error`. Use `next` if present to run the other checks, including earlier ones. Use `retry` after correcting the refused check.
 
 ## Upgrading from 2.0
@@ -58,7 +58,9 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 | `audit` | `sql`, `key`, `expect_rows` | `before_group_by` (boolean, default false) |
 | `diff` | `before`, `after`, `key` | `after_key`, `value` |
 
-An audit's key refers to the leftmost source column before any rename. A diff's key names a column of each saved output; use `after_key` for a renamed candidate column. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. A key-only diff counts rows per key and misses changed totals. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
+Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key (unreleased). Version 2.3.0 and earlier silently keep only the last repeated flag. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTEs require each component to survive directly under a unique name.
+
+Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. A key-only diff counts rows per key and misses changed totals. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
 ## Optional GROUP BY input audit
 
@@ -89,7 +91,7 @@ Consumers may rely on these fields in 2.x and should accept additional fields. H
 - An ordinary audit includes `source_rows`, `source_keys`, `report_rows`, `expected_rows`, `key`, `violation_count`, and `examples`. NULL source keys form one group.
 - An explicit input audit uses `input_rows` in place of `report_rows`. Example `output_rows` and `expected_rows` refer to the input of GROUP BY. The scope label appears on the standalone result or on the suite and agent check beside `passed`, and in agent discovery.
 - A diff includes `before_rows`, `after_rows`, `added_keys`, `removed_keys`, `increased_keys`, `decreased_keys`, `changed_keys` and `examples`. The four categories are disjoint. With `value`, `modified_keys` is a fifth category for equal key counts but different value multiplicities. Examples include key and row counts. Value examples show one decreased and one increased value where present, each with both frequencies. A null witness means no such value; a witness whose `value` is null describes SQL NULL. Text comparisons use exact UTF-8 bytes. Compatible numeric comparisons use DuckDB equality for the same type on both sides.
-- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. A passing key-only diff includes a `scope` warning in agent replies and text summaries. Source values can appear in text and JSON examples.
+- Suite JSON has `schema_version: 1`, `failed_checks` and an ordered `checks` array. Each entry has `name`, `type`, `passed` and the corresponding `result`. The Markdown form includes check names, scope labels and counts only. Read agent `scope` alongside `type`. For `audit`, it identifies GROUP BY input counts. For `diff`, it appears only on passing key-only checks and says “Only rows per key were counted. Values were not compared.” Each combination of key columns counts as one key. The warning also appears in text and Markdown, while suite JSON keeps its existing fields. Source values can appear in text and JSON examples.
 
 ## Agent errors
 
@@ -99,7 +101,7 @@ A refused batch returns no results. Run `next` (MCP `Next:`, Python `err.next_ca
 
 The 2.1.0 codes remain stable. LIMIT/OFFSET still report `other` and expression subqueries report `expression`, with more specific hints. Input checks cannot verify totals, ranks or top-N membership.
 
-- `invalid_key` identifies missing, malformed, composite or unknown audit source keys on selection. A source key lost in projection still reports `key_projection`.
+- `invalid_key` identifies missing, malformed or unknown audit source keys on selection. A source key lost in projection still reports `key_projection`.
 - `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. DuckDB aggregates the parser does not recognize, such as `product`, also report `expression` unless they have a `FILTER` clause.
 - `aggregate` covers aggregates the parser recognizes and any call with `FILTER`.
 - `window_function` covers window functions and named window definitions, even when unused.
@@ -118,7 +120,7 @@ For nested sort expressions the first unsupported node in breadth-first traversa
 
 ## Python
 
-Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB, UUID, DATE and plain microsecond TIMESTAMP. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings, and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
+Audit keys, diff keys and selected diff values support booleans, fixed-width integers, DECIMAL, FLOAT/DOUBLE, VARCHAR, BLOB, UUID, DATE and plain microsecond TIMESTAMP. A diff requires matching column types on both sides. Decimal values are rendered as exact fixed-point strings, blobs as hex strings (convert them to bytes before passing one to a trace), and nonfinite floats as strings. For large JSON integers, use a decoder that preserves integer precision.
 
 For DATE and plain microsecond TIMESTAMP keys, trace requires exact targets for strings and Python `date` and `datetime` objects, including subclasses such as pandas `Timestamp`. DuckDB interprets the input. DATE accepts midnight and rejects a nonzero time, offset or zone. For example, `2024-2-29 00:00` selects the leap day and `2024-2-29 12:00` raises `ValueError`. TIMESTAMP requires all fractional digits after the sixth to be zero. Use ASCII digits and a single decimal point per fraction. DuckDB’s time zone rules still apply to TIMESTAMP inputs. For years outside 1–9999, trace rejects timezone-aware objects, so pass ISO text with an offset for TIMESTAMP keys.
 

@@ -7,7 +7,7 @@ import duckdb
 from ._logging import suppress_sqlglot_logs
 from .audit import GROUP_SCOPE
 from .diff import _diff_scope
-from .engine import _key_column
+from .engine import _key_columns, _parts
 from .files import load_sql
 from .project import _CheckFailure, _load_project, _run_checks
 from .query import UnsupportedSQLShape, _PlusMacroError, parse_query
@@ -23,6 +23,7 @@ _DIFF = ("before_rows", "after_rows", "added_keys", "removed_keys", "increased_k
 
 _DIFF_HINT = "Ask the owner for {diff}."
 _DIFF_ACTION = ('a saved-output diff with value = "MEASURE" in TOML. '
+                'For multiple output key columns, set key to an array. '
                 'A key-only diff counts rows per key and misses changed totals')
 _DETAIL_HINTS = {
     "no_group": "No GROUP BY. Ask the owner to omit before_group_by for this report.",
@@ -36,7 +37,7 @@ _SHAPE_HINTS = {
     "distinct": "Cannot trace DISTINCT. " + _DIFF_HINT,
     "group_by": "Ask the owner for a separate query before GROUP BY. Check its rows only, not totals.",
     "window_function": "Ask the owner for a separate query before window functions. Check its rows only, not ranks.",
-    "invalid_key": "Ask the owner for one existing source key column. Composite keys are unsupported.",
+    "invalid_key": "Ask the owner for distinct existing key columns on the leftmost source table.",
     "set_operation": _DIFF_HINT,
     "multiple_joins": "Ask the owner to check one join per step.",
     "join_type": "Only inner and left joins are traceable. " + _DIFF_HINT,
@@ -147,7 +148,7 @@ def _summary(row):
     audit = kind == "audit"
     counts = {k: result[k] for k in (_AUDIT if audit else _DIFF) if k in result}
     counts["examples"] = list(map(_trace if audit else _diff, result["examples"]))
-    label = row.get("scope") or _diff_scope(result)
+    label = row.get("scope") if audit else _diff_scope(result)
     scope = {"scope": label} if label else {}
     return dict(name=name, type=kind, **scope, passed=row["passed"], result=counts)
 
@@ -187,7 +188,7 @@ def _audit_hint(err, reason, args):
         # Check the whole shape, including CTEs and joins, without executing the report.
         try:
             plan = parse_query(args["sql"], before_group_by=True)
-            _key_column(plan, args["key"])
+            _key_columns(plan, args["key"])
         except ValueError:
             return _SHAPE_HINTS[reason]
         return _DETAIL_HINTS["eligible_group"]
@@ -218,17 +219,25 @@ def _execution_error(failure, limit, checks):
 
 def _agent_key(plan, key, source_names):
     try:
-        return _key_column(plan, key, source_names)
+        return _key_columns(plan, key, source_names)
     except ValueError as err:
-        raise UnsupportedSQLShape("Expected a single audit key.", reason="invalid_key") from err
+        raise UnsupportedSQLShape("Expected source key columns.", reason="invalid_key") from err
+
+
+def _validate_key(key):
+    try:
+        parts = _parts(key)
+    except ValueError as err:
+        raise UnsupportedSQLShape("Expected source key columns.", reason="invalid_key") from err
+    if not all(part.strip() for part in parts):
+        raise UnsupportedSQLShape("Expected source key columns.", reason="invalid_key")
 
 
 def _execute(checks, connect, limit):
     for name, kind, args in checks:
         if kind == "audit":
             try:
-                if not isinstance(args["key"], str) or not args["key"].strip():
-                    raise UnsupportedSQLShape("Expected a single audit key.", reason="invalid_key")
+                _validate_key(args["key"])
                 args["sql"] = load_sql(args["sql"])
                 args["_sample_inputs"] = False
                 args["_key_resolver"] = _agent_key
