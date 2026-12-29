@@ -10,7 +10,8 @@ import duckdb
 
 from .chain import ChainStep, _label, parse_chain, trace_sql
 from .query import (
-    _FOLD, Join, Query, UnsupportedSQLShape, _bind_using, _projected_keys, _with_context, needs_native_guard, parse_query,
+    _DIFF_FIRST, _FOLD, Join, Query, UnsupportedSQLShape, _bind_using, _projected_keys, _with_context,
+    needs_native_guard, parse_query,
 )
 
 _ID = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
@@ -36,18 +37,18 @@ def _unquote(ident: str) -> str:
 def _key_column(plan: Query, key: str, source_names=None) -> str:
     match = _KEY.fullmatch(key.strip())
     if not match:
-        raise ValueError("Use a source column name or a qualified source column as the key.")
+        raise ValueError(f"Invalid source column name. {_DIFF_FIRST}")
     qualifier, col = match.groups()
     if qualifier:
         name = _unquote(qualifier).translate(_FOLD)
         alias = plan.base_alias.translate(_FOLD)
         related = {ident.translate(_FOLD) for join in plan.joins for ident in (join.right_alias, join.right_name)}
         if name != alias and (name != plan.base_name.translate(_FOLD) or name in related):
-            raise ValueError(f"The key must refer to the source table ({plan.base_alias}).")
+            raise ValueError(f"The key must refer to the source table ({plan.base_alias}). {_DIFF_FIRST}")
     col = _unquote(col)
     if source_names is not None and col.translate(_FOLD) not in {n.translate(_FOLD) for n in source_names}:
         available = ", ".join(_quote(n) for n in source_names[:8])
-        raise ValueError(f"Unknown source key {col!r} on {plan.base_sql}. Use its source name before any rename. "
+        raise ValueError(f"Unknown source key {col!r} on {plan.base_sql}. {_DIFF_FIRST} "
                          f"Source columns include {available}.")
     return f"{_quote(plan.base_alias)}.{_quote(col)}"
 
@@ -57,7 +58,7 @@ def _parts(key: Key) -> tuple[str, ...]:
         return (key,)
     if isinstance(key, (list, tuple)) and len(key) >= 2 and all(isinstance(k, str) and k for k in key):
         return tuple(key)
-    raise ValueError("Use one column name or a list of at least two key columns.")
+    raise ValueError(f"Expected one column name or a list of at least two key columns. {_DIFF_FIRST}")
 
 
 def _key_columns(plan, key, source_names=None):
@@ -65,7 +66,7 @@ def _key_columns(plan, key, source_names=None):
         return (_key_column(plan, key, source_names),)
     columns = tuple(_key_column(plan, part, source_names) for part in _parts(key))
     if len({col.translate(_FOLD) for col in columns}) != len(columns):
-        raise ValueError("Use each source key column only once.")
+        raise ValueError(f"Duplicate source key column. {_DIFF_FIRST}")
     return columns
 
 
@@ -295,7 +296,7 @@ def _temporal_parameter(key_type, value):
     if not isinstance(text, str):
         return value
 
-    error = f"Trace target cannot be represented exactly as {key_type}."
+    error = f"Trace target cannot be represented exactly as {key_type}. {_DIFF_FIRST}"
     if any(ch.isdigit() and not ch.isascii() for ch in text):
         raise ValueError(error)
     for fraction in re.findall(r"\.([0-9.]*)", text):
@@ -340,7 +341,7 @@ def _key_parameter(connection, key_type, value):
                 invalid = connection.execute(f"SELECT TRY_CAST(? AS {key_type}) IS NULL", [parameter]).fetchone()[0]
             if invalid:
                 raise duckdb.ConversionException(
-                    f"Trace target cannot be converted to {key_type}. Check that the target fits the key type."
+                    f"Trace target cannot be converted to {key_type}. {_DIFF_FIRST} Check that the target fits the key type."
                 )
         return parameter
     if key_type.id != "decimal" and not key_type.id.endswith(("int", "integer")):
@@ -349,7 +350,7 @@ def _key_parameter(connection, key_type, value):
     if not isinstance(target, (str, int, float, Decimal)):
         return value
 
-    error = f"Trace target cannot be represented exactly as {key_type}."
+    error = f"Trace target cannot be represented exactly as {key_type}. {_DIFF_FIRST}"
     if key_type.id == "decimal" and isinstance(target, float):
         # Shortest float spellings can round large integers such as 2**60.
         target = value = (
@@ -398,8 +399,7 @@ def _trace_query(connection, statement, params, plan, label="", *, bind_only=Fal
     stages = [name for name, clause in (("JOIN", plan.join_sql), ("WHERE", plan.where_sql)) if clause]
     stage = " and ".join(stages) or "source"
     raise error_type(f"{reason} in {label}{stage} trace, which may have read other rows. "
-                     "Check that the target fits the key type or run the step separately. "
-                     "If the report runs, use sqlwhy audit --limit 0 for totals.")
+                     f"{_DIFF_FIRST}")
 
 
 def _parameters(connection, types, value):
@@ -407,9 +407,9 @@ def _parameters(connection, types, value):
         return (_key_parameter(connection, types[0], value),)
     for kind in types:
         if kind.id not in _KEY_TYPES:
-            raise ValueError(f"Composite trace does not support key type {kind}. Use scalar audit key types.")
+            raise ValueError(f"Composite trace does not support key type {kind}. {_DIFF_FIRST}")
     if not isinstance(value, (list, tuple)) or len(types) != len(value):
-        raise ValueError("Supply one trace value per key column in the same order.")
+        raise ValueError(f"Expected one trace value per key column in the same order. {_DIFF_FIRST}")
     return tuple(_key_parameter(connection, kind, item) for kind, item in zip(types, value, strict=True))
 
 
@@ -583,7 +583,7 @@ def _evaluate_ordered_report(connection, statement):
         error_type = type(err)
     # Raise outside the handler so even __context__ cannot reveal another row.
     raise error_type("The whole ordered report must run before one key can be traced. "
-                     "It failed. Run the report or sqlwhy audit to see the cause.")
+                     f"It failed. {_DIFF_FIRST}")
 
 
 def trace_row(connection, sql: str, key: Key, value) -> dict:

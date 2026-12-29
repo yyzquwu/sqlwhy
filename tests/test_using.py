@@ -78,7 +78,7 @@ def test_right_key_and_ambiguous_projection(db):
 @pytest.mark.parametrize("clause, reason", [
     ("JOIN payments USING (amount)", "left side"),
     ("JOIN payments USING (channel)", "right side"),
-    ('JOIN payments p ON o.region=p.region JOIN receipts USING ("Order ID")', "one join per CTE"),
+    ('JOIN payments p ON o.region=p.region JOIN receipts USING ("Order ID")', "Mixed ON and USING"),
     ("NATURAL JOIN payments", "NATURAL"),
 ])
 def test_invalid_join(db, clause, reason):
@@ -151,7 +151,7 @@ def test_later_join_early_cast_allows_totals(db):
         trace = trace_row(db, sql, "k", "01")
     except duckdb.ConversionException as err:
         assert "Conversion error in JOIN trace" in str(err)
-        assert "sqlwhy audit --limit 0" in str(err)
+        assert "Compare saved outputs with diff" in str(err)
     else:
         assert [s["after"] for s in trace["stages"]] == [1, 0, 0]
         assert trace["stages"][2]["unmatched_source_rows"] == 0

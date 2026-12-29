@@ -47,13 +47,13 @@ def test_compiled_stg_orders_audit(tmp_path):
     "case, key, projection, rows, diagnostic",
     [
         ("a1", "invoice_id", "source_relation, total_current_payment", [("alpha", 60), ("beta", 40)],
-         r"CTE 'estimates': Join the two import CTEs"),
+         r"CTE 'estimates': Unsupported relation at the import join"),
         ("a2", "bill_payment_id", "transaction_id, transaction_type", [(2, "credit"), (2, "debit")],
-         r"CTE 'accounts': Join the two import CTEs"),
+         r"CTE 'accounts': Unsupported relation at the import join"),
         ("a3", "checkout_id", "code, total_abandoned_checkout_discount_amount", [("save5", 10)],
          r"CTE 'abandoned_checkout'.*WHERE.*COALESCE"),
         ("a5", "ticket_id", "ticket_id, first_resolution_calendar_minutes", [(1, None), (2, 15)],
-         r"CTE 'ticket': FROM must reference preceding CTE 'historical_solved_status'"),
+         r"CTE 'ticket': FROM does not reference preceding CTE 'historical_solved_status'"),
     ],
     ids=["a1-quickbooks-invoice", "a2-quickbooks-bill-payment", "a3-shopify", "a5-zendesk"],
 )

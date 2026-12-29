@@ -75,7 +75,7 @@ def _is_import(q):
 
 def _check_alias(step, alias, relation, names):
     if alias.translate(_FOLD) in names - {relation}:
-        raise UnsupportedSQLShape(f"{_label(step.name)}: Choose a table alias that does not hide another CTE.",
+        raise UnsupportedSQLShape(f"{_label(step.name)}: A table alias hides another CTE.",
                                   reason="cte", _hint="alias")
 
 
@@ -92,11 +92,11 @@ def _plan(sql, spans, names, connection):
         base = q.base_name.translate(_FOLD)
         if imports and index == 2:
             if len(q.joins) > 1:
-                raise UnsupportedSQLShape(f"{label}: Join the two imports once. Move extra joins to later CTEs.",
+                raise UnsupportedSQLShape(f"{label}: Multiple joins at the import step are unsupported.",
                                           reason="multiple_joins", _hint="import_join")
             right = q.right_name.translate(_FOLD) if q.joins else None
             if q.base_qualified or q.right_qualified or {base, right} != imports.keys():
-                raise UnsupportedSQLShape(f"{label}: Join the two import CTEs once using their unqualified names.",
+                raise UnsupportedSQLShape(f"{label}: Unsupported relation at the import join.",
                                           reason="cte")
             _check_alias(step, q.base_alias, base, names)
             _check_alias(step, q.right_alias, right, names)
@@ -107,7 +107,7 @@ def _plan(sql, spans, names, connection):
         elif previous is None or q.base_qualified or base != previous.translate(_FOLD):
             physical = q.base_qualified or base not in names
             if not physical and (previous is None or (step.name and base == step.name.translate(_FOLD))):
-                raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}. Qualify the physical table.",
+                raise UnsupportedSQLShape(f"{label}: FROM uses CTE name {q.base_name!r}.",
                                           reason="cte", _hint="cte_table")
             if index == 1 and physical and len(spans) >= 4 and _is_import(steps[0].query) and _is_import(q):
                 for i, item in enumerate((steps[0], step)):
@@ -116,11 +116,11 @@ def _plan(sql, spans, names, connection):
                     imports[name] = i
             elif previous is not None:
                 raise UnsupportedSQLShape(
-                    f"{label}: FROM must reference preceding CTE {previous!r}, got {q.base_sql}", reason="cte")
+                    f"{label}: FROM does not reference preceding CTE {previous!r}, got {q.base_sql}", reason="cte")
         for join in q.joins:
             if step.lookup_cte or join.right_qualified or join.right_name.translate(_FOLD) not in names:
                 continue
-            raise UnsupportedSQLShape(f"{label}: JOIN must use a physical lookup table, got CTE {join.right_name!r}",
+            raise UnsupportedSQLShape(f"{label}: Unsupported lookup CTE {join.right_name!r}",
                                       reason="cte")
         previous = step.name
         steps.append(step)

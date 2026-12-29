@@ -25,6 +25,9 @@ _CAST_TYPES = {
 }
 
 
+_DIFF_FIRST = "Compare saved outputs with diff without rewriting the report."
+
+
 class UnsupportedSQLShape(ValueError):
     """The query is outside the SQL shapes that sqlwhy can trace or audit."""
 
@@ -177,11 +180,8 @@ def _unparen(node):
 
 
 _ON_ERROR = "JOIN ON must compare two columns for equality, with optional AND conditions"
-_ON_LIMIT = ("Only one JOIN with ON is supported per SELECT. "
-             "Compare saved outputs with diff without rewriting the report.")
-_KEEP_COLUMNS = "Keep every column needed by later joins under a unique name."
-_WHERE_ALIAS = ("A name in WHERE matches a SELECT alias. If the name is both a column and an alias, "
-                "qualify the column in WHERE. For an alias alone, expand it down to source columns.")
+_ON_LIMIT = "Only one JOIN with ON is supported per SELECT."
+_WHERE_ALIAS = "A name in WHERE matches a SELECT alias."
 
 
 def _check_on(node):
@@ -258,7 +258,7 @@ def _after_table(table, tokens):
 
 
 def _using_syntax(reason="join_condition"):
-    return UnsupportedSQLShape("Expected a parenthesized list of plain column names, for example USING (k).",
+    return UnsupportedSQLShape("USING requires a parenthesized list of plain column names.",
                                reason=reason, _hint="using_syntax")
 
 
@@ -330,8 +330,7 @@ def _bind_using(connection, plan, prefix):
     try:
         connection.execute(f"DESCRIBE {prefix}SELECT * FROM {plan.base_sql} {plan.join_sql}")
     except duckdb.BinderException as err:
-        raise UnsupportedSQLShape(f"{err} Check the USING names and comparison types on both sides.",
-                                  reason="join_condition", _hint="using") from err
+        raise UnsupportedSQLShape(str(err), reason="join_condition", _hint="using") from err
 
 
 def _check_where_alias(expressions, name, tokens):
@@ -380,12 +379,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     extra = _extra(stmt, allowed)
     if extra:
         if extra == "QUALIFY":
-            grouped = before_group_by and stmt.args.get("group")
-            boundary = "GROUP BY" if grouped else "window functions"
-            flag = " without --before-group-by" if before_group_by else ""
-            advice = f"Check a separate query before {boundary}{flag}."
-            raise UnsupportedSQLShape(f"QUALIFY is unsupported. {advice} This checks input rows only, not ranks.",
-                                      _hint="qualify_group" if grouped else "qualify")
+            raise UnsupportedSQLShape("QUALIFY is unsupported.", _hint="qualify")
         reason = {"DISTINCT": "distinct", "GROUP": "group_by", "WINDOWS": "window_function"}.get(extra, "other")
         limited = extra == "OFFSET" or (extra == "LIMIT" and isinstance(stmt.args["limit"], exp.Limit))
         hint = "limit" if limited else None
@@ -413,13 +407,9 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         raise UnsupportedSQLShape("JOIN needs ON or USING.", reason=join_reason, _hint="missing_condition")
     kinds = [_join_kind(join, join_reason) for join in joins]
     if len(joins) > 1 and not has_using:
-        split = ("Alternatively, check a separate ungrouped query with one join per CTE without --before-group-by."
-                 if before_group_by else "Alternatively, put one join per CTE.")
-        raise UnsupportedSQLShape(f"{_ON_LIMIT} {split} {_KEEP_COLUMNS}", reason="multiple_joins")
+        raise UnsupportedSQLShape(_ON_LIMIT, reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
-        advice = ("Diff saved totals, or check a separate ungrouped query with one join per CTE without --before-group-by."
-                  if before_group_by else "Use one join per CTE.")
-        raise UnsupportedSQLShape(f"Mixed joins can leave ambiguous USING columns. {advice}",
+        raise UnsupportedSQLShape("Mixed ON and USING joins are unsupported.",
                                   reason="multiple_joins", _hint="mixed")
     parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
@@ -560,7 +550,7 @@ def _projected_keys(plan: Query, key_names, source_names, right_names, output_na
     counts = Counter(names)
     unique = tuple(i for i in matches if counts[names[i]] == 1)
     if not unique:
-        raise UnsupportedSQLShape("Audit found an ambiguous projected source key. Give a direct key projection a unique name.",
+        raise UnsupportedSQLShape("Audit found an ambiguous projected source key.",
                                   reason="key_projection")
     return unique
 

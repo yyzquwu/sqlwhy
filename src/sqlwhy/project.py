@@ -9,7 +9,7 @@ from .audit import audit_rows
 from .diff import diff_rows
 from .engine import _parts
 from .files import TABLE_NAME, load_sql, open_db, open_tables
-from .query import _with_context
+from .query import UnsupportedSQLShape, _DIFF_FIRST, _with_context
 
 
 class _CheckFailure(Exception):
@@ -138,4 +138,7 @@ def check_project(path, *, limit=5) -> dict:
         return _run_checks(*_load_project(path), limit)
     except _CheckFailure as failure:
         err = failure.error
-        raise _with_context(err, f"Check {failure.name!r}: {err}") from err
+        message = f"Check {failure.name!r}: {err}"
+        if isinstance(err, UnsupportedSQLShape):
+            message = f"{_DIFF_FIRST} {message}"
+        raise _with_context(err, message) from err

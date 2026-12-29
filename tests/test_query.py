@@ -14,7 +14,7 @@ def test_where_alias_accepts_only_the_bare_column():
     # In a join, u.id can differ from the merged id in WHERE, even if both bind.
     for body in ("u.id AS id FROM t LEFT JOIN u USING (id)", "t.id AS id FROM t", "id AS id, k AS ID FROM t",
                  "k AS id, id AS id FROM t", "+id AS id FROM t", "(+(id)) AS id FROM t", "-id AS id FROM t"):
-        with pytest.raises(UnsupportedSQLShape, match="both a column and an alias"):
+        with pytest.raises(UnsupportedSQLShape, match="matches a SELECT alias"):
             parse_query(f"SELECT {body} WHERE id > 1")
 
 

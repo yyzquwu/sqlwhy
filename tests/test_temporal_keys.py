@@ -57,7 +57,7 @@ def test_lossy_target(con, kind, bad):
     con.execute(f"CREATE TABLE t(k {kind})")
     key_type = con.sql("SELECT k FROM t").types[0]
     for target in bad:
-        with pytest.raises(ValueError, match=f"^Trace target cannot be represented exactly as {key_type}[.]$"):
+        with pytest.raises(ValueError, match=f"represented exactly as {key_type}[.] Compare saved outputs with diff"):
             trace_row(con, "SELECT k FROM t", "k", target)
 
 
@@ -68,7 +68,7 @@ def test_ordered_temporal_target_errors(con, kind, chain):
     sql = "SELECT k FROM t ORDER BY k"
     if chain:
         sql = f"WITH events AS ({sql}) SELECT k FROM events"
-    with pytest.raises(ValueError, match=f"^Trace target cannot be represented exactly as {kind}[.]$"):
+    with pytest.raises(ValueError, match=f"represented exactly as {kind}[.] Compare saved outputs with diff"):
         trace_row(con, sql, "k", "2024-02-29T00:00:00.0000001")
     with pytest.raises(duckdb.ConversionException, match="Check that the target fits the key type") as exc:
         trace_row(con, sql, "k", "2024-02-30")
@@ -212,7 +212,7 @@ def test_extended_year_uses_iso_text(con, kind):
         sql = f"SELECT k FROM t WHERE y = {year}"
         assert trace_row(con, sql, "k", target)["output_rows"] == 1
         aware.year = year
-        with pytest.raises(ValueError, match=f"^Trace target cannot be represented exactly as {kind}[.]$"):
+        with pytest.raises(ValueError, match=f"represented exactly as {kind}[.] Compare saved outputs with diff"):
             trace_row(con, "SELECT k FROM t", "k", aware)
     target.isoformat = lambda: "unreadable"
     with pytest.raises(duckdb.ConversionException):

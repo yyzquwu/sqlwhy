@@ -15,7 +15,7 @@ from .diff import _diff_scope, diff_rows
 from .engine import _KEY, trace_row
 from .files import load_sql, open_db, open_tables
 from .project import check_project
-from .query import UnsupportedSQLShape
+from .query import UnsupportedSQLShape, _DIFF_FIRST
 
 _DIFF_GUIDE = ("Include the full group key in both outputs. Repeat --key per key column. "
                "Replace MEASURE with each total or column that matters, one check each. "
@@ -269,13 +269,15 @@ def _show_diff(result):
 
 def _cli_error(parser, err):
     msg = str(err)
-    if isinstance(err, UnsupportedSQLShape) and err._hint != "missing_condition":
+    if isinstance(err, UnsupportedSQLShape):
+        if not msg.startswith(_DIFF_FIRST):
+            msg = f"{_DIFF_FIRST} {msg}"
         command = "  sqlwhy diff BEFORE AFTER --db ... --key ..."
         if err.reason == "distinct":
             command = f"Compare a measure:\n{command} --value MEASURE\nOnly key columns:\n{command}"
         else:
             command += " --value MEASURE"
-        msg += ("\n\nSave both outputs as tables or views. "
+        msg += ("\n\nUse the two saved tables or views. "
                 f"{_DIFF_GUIDE}\n{command}\n"
                 "Report an unsupported SQL shape at "
                 "https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml")

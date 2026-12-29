@@ -38,13 +38,8 @@ class AgentCliTests(unittest.TestCase):
 
         for reason, hint in (_SHAPE_HINTS | _DETAIL_HINTS).items():
             with self.subTest(reason=reason):
-                self.assertIn("owner", hint)
                 self.assertLessEqual(len(hint), 110)
-                scope = {"group_by": "totals", "window_function": "ranks"}
-                if reason in scope:
-                    self.assertIn("separate query before", hint)
-                    self.assertIn("not " + scope[reason], hint)
-                self.assertNotRegex(hint, r"(?i)\b(remove|rewrite|replace|simplify|drop|change|edit|delete|use)\b")
+                self.assertNotRegex(hint, r"(?i)\b(remove|rewrite|replace|simplify|drop|change|edit|delete|use|expand|qualify the|move|choose)\b")
 
     def test_key_errors_stay_plain_in_check_cli(self):
         config = Path(self.scope[1])

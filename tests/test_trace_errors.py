@@ -18,8 +18,7 @@ def con():
 def check_error(error, stage, reason="Conversion error"):
     assert str(error) == (
         f"{reason} in {stage} trace, which may have read other rows. "
-        "Check that the target fits the key type or run the step separately. "
-        "If the report runs, use sqlwhy audit --limit 0 for totals."
+        "Compare saved outputs with diff without rewriting the report."
     )
     assert error.__cause__ is error.__context__ is None
     assert "PRIVATE_BAD" not in "".join(traceback.format_exception(error))
@@ -143,7 +142,8 @@ def test_invalid_target_advice(con, kind, value):
         trace_row(con, "SELECT id FROM keyed", "id", target)
     if kind == "DATE":
         assert str(failure.value) == (
-            "Trace target cannot be converted to DATE. Check that the target fits the key type."
+            "Trace target cannot be converted to DATE. Compare saved outputs with diff without rewriting the report. "
+            "Check that the target fits the key type."
         )
         assert failure.value.__cause__ is failure.value.__context__ is None
         assert target not in "".join(traceback.format_exception(failure.value))
