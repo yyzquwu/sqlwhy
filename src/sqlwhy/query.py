@@ -291,9 +291,11 @@ def _lacks_condition(join, tokens):
     if join.kind != "CROSS":
         return bool(join.side or join.kind) and join.kind in {"", "INNER", "OUTER"}
     # SQLGlot turns a bare JOIN without a condition into CROSS JOIN.
-    if not isinstance(join.this, exp.Table) or not isinstance(join.this.parts[0], exp.Identifier):
+    # ROWS FROM has no name at all, and a function or subquery has no position.
+    parts = join.this.parts if isinstance(join.this, exp.Table) else ()
+    if not parts or not isinstance(parts[0], exp.Identifier):
         return False
-    first = join.this.parts[0].meta["start"]
+    first = parts[0].meta["start"]
     before = [t.token_type for t in tokens if t.start < first][-2:]
     return before[-1] == TT.JOIN and before[0] != TT.CROSS
 
@@ -328,38 +330,16 @@ def _bind_using(connection, plan, prefix):
                                   reason="join_condition", _hint="using") from err
 
 
-def _identity_alias(expressions, name, tokens):
+def _check_where_alias(expressions, name, tokens):
+    """Accept id AS id. DuckDB resolves the same bare name in SELECT and WHERE alike."""
     column = expressions[0]
-    if len(expressions) != 1 or not _column(column) or column.name.translate(_FOLD) != name:
-        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
-    # SQLGlot drops unary +, including inside parentheses.
-    start = column.parts[0].meta["start"]
-    previous = next(t for t in reversed(tokens) if t.start < start and t.token_type != TT.L_PAREN)
-    if previous.token_type == TT.PLUS:
-        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
-    return column
-
-
-def _check_where_aliases(connection, prefix, plan, columns, table_names):
-    # Bind without SELECT aliases. DuckDB accepts the projected column grouped by
-    # the bare name only when both bind to the same column, even across USING.
-    source = f"FROM {plan.base_sql} {plan.join_sql or ''}"
-    try:
-        # A bare table alias can also bind to the entire row as a STRUCT.
-        possible_rows = table_names.intersection(c.name.translate(_FOLD) for c in columns)
-        if possible_rows:
-            fields = connection.execute(f"DESCRIBE {prefix}SELECT * {source}").fetchall()
-            if possible_rows.difference(row[0].translate(_FOLD) for row in fields):
-                raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
-        for column in columns:
-            connection.execute(f"DESCRIBE {prefix}SELECT {_render(column)} "
-                               f"{source} GROUP BY {_render(column.this)}")
-    except duckdb.Error:
-        try:
-            connection.execute(f"DESCRIBE {prefix}SELECT 1 {source}")
-        except duckdb.Error:
-            return  # An earlier step or this join is wrong. Binding the report names it.
-        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias") from None
+    if len(expressions) == 1 and _column(column) and not column.table and column.name.translate(_FOLD) == name:
+        # SQLGlot drops unary +, including inside parentheses.
+        start = column.this.meta["start"]
+        previous = next(t for t in reversed(tokens) if t.start < start and t.token_type != TT.L_PAREN)
+        if previous.token_type != TT.PLUS:
+            return
+    raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
 
 
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
@@ -476,12 +456,11 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
 
     where = stmt.args.get("where")
     where_columns = ()
-    identities = []
     if where:
         _scalar(where.this, "WHERE", sql)
         cols = list(where.find_all(exp.Column, bfs=False))
         for name in {c.name.translate(_FOLD) for c in cols if not c.table} & aliases.keys():
-            identities.append(_identity_alias(aliases[name], name, tokens))
+            _check_where_alias(aliases[name], name, tokens)
         where_columns = tuple(dict.fromkeys(map(_render, cols)))
 
     order = stmt.args.get("order")
@@ -527,12 +506,6 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         where_sql=where_sql, where_columns=where_columns, where_expr=where.this if where else None,
         base_qualified=len(base.parts) > 1,
     )
-    # The agent's GROUP BY eligibility probe cannot verify these bindings.
-    if identities and before_group_by and connection is None:
-        raise UnsupportedSQLShape(_WHERE_ALIAS, _hint="where_alias")
-    # Ordered traces reparse the already bound query without a connection.
-    if identities and connection is not None:
-        _check_where_aliases(connection, prefix, plan, identities, names)
     if not defer_using:
         _bind_using(connection, plan, prefix)
     return plan
