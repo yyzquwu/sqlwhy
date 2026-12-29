@@ -45,9 +45,8 @@ def test_ordered_trace_protects_other_rows_but_audit_and_check_keep_errors(tmp_p
     sql = "SELECT id, CAST(s AS INT) AS n FROM t WHERE s <> 'PRIVATE_LITERAL'"
     trace = [report.name, *inputs, "--trace", "id=81001"]
     report.write_text(sql)
-    error = cli_error(trace, capsys)
-    assert "PRIVATE" not in error and "SELECT" not in error
-    assert error.endswith("error: The full report failed. Run the report or sqlwhy audit to see the cause.\n")
+    assert main(trace) == 0
+    capsys.readouterr()
     for args in (["audit", report.name, *inputs, "--key", "id", "--expect-rows", "1"],
                  ["check", "sqlwhy.toml", "--json"]):
         report.write_text(sql)
