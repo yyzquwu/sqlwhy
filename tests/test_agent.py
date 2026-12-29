@@ -619,8 +619,13 @@ def test_grouped_key_and_mixed_join_guidance(tmp_path):
     sql.write_text("SELECT id FROM orders o JOIN payments p USING(id) JOIN payments q ON o.id=q.id GROUP BY id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert "one join per CTE" not in failure.value.hint
+    assert "separate ungrouped query with one join per CTE" in failure.value.hint
     assert "saved-output diff" in failure.value.hint
+    # The advice works: the same joins without grouping, one per CTE.
+    cfg.write_text(cfg.read_text().replace("o.unknown", "o.id").replace("before_group_by = true", ""))
+    sql.write_text("WITH p AS (SELECT o.id FROM orders o LEFT JOIN payments p USING(id)) "
+                   "SELECT p.id FROM p LEFT JOIN payments q ON p.id=q.id")
+    assert run_checks(cfg, ["after"])["checks"][0]["type"] == "audit"
 
 
 def test_examples_only_retry_preserves_other_checks(tmp_path):

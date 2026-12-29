@@ -361,7 +361,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     if len(joins) > 1 and not has_using:
         raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
     if len(joins) > 1 and not all(join.args.get("using") for join in joins):
-        advice = ("Check a separate ungrouped query without --before-group-by or diff saved totals."
+        advice = ("Diff saved totals, or check a separate ungrouped query with one join per CTE without --before-group-by."
                   if before_group_by else "Use one join per CTE.")
         raise UnsupportedSQLShape(f"Mixed joins can leave ambiguous USING columns. {advice}",
                                   reason="multiple_joins", _hint="mixed")

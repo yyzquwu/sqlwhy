@@ -197,5 +197,5 @@ def test_grouped_mixed_join_recovery(inputs, capsys):
     Path("report.sql").write_text("SELECT id FROM orders o JOIN orders p USING(id) "
                                   "JOIN orders q ON o.id=q.id GROUP BY id")
     err = cli_error(["audit", "report.sql", "--key", "id", "--expect-rows", "1", "--before-group-by", *inputs], capsys)
-    assert "one join per CTE" not in err
+    assert "separate ungrouped query with one join per CTE" in err
     assert "separate ungrouped query" in err
