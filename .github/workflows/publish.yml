@@ -10,8 +10,8 @@ concurrency:
 
 env:
   RELEASE_SHA256: |
-    397d8563fb970d523eecf9f16fe1acb17388b0b800259138ecd1770831381c5b  sqlwhy-2.1.0-py3-none-any.whl
-    13060984a9de8434bc3af1c54a88d7faf49641c1d6c16079c4447e1ccc738839  sqlwhy-2.1.0.tar.gz
+    796b00c71b9cc475cf006569bcfe4c569d81e929e5c01822a88792d0e68e0c53  sqlwhy-2.1.0-py3-none-any.whl
+    571be66e5e26cafa2fc2b2f2ca40d04bbe4d9875f908472d6fb1b74c83b6ec88  sqlwhy-2.1.0.tar.gz
 
 jobs:
   verify:
@@ -30,7 +30,7 @@ jobs:
           tag=v2.1.0
           commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
             --jq '.object | select(.type == "commit") | .sha')
-          if [[ $commit != c11e06eeab558160ec81f3c76c8ddc358d60c418 ]]; then
+          if [[ $commit != b8644c4c464776f58e886913b6f51bc38c1a25a6 ]]; then
             echo "::error::$tag does not point to the pinned release commit"
             exit 1
           fi
@@ -148,7 +148,8 @@ jobs:
           status=0
           uvx sqlwhy demo cte-audit --json > demo.json || status=$?
           [[ $status == 1 ]]
-          jq -e '.violation_count == 2 and .source_keys == 2 and .report_rows == 2' demo.json
+          jq -se 'length == 1 and (.[0] |
+            .violation_count == 2 and .source_keys == 2 and .report_rows == 2)' demo.json
 
           printf 'id\n1\n2\n' > orders.csv
           echo 'SELECT id FROM orders WHERE id = 1' > report.sql
@@ -166,10 +167,16 @@ jobs:
 
           export AGENT_PACKAGE='sqlwhy[mcp]==2.1.0'
           agent=(uvx --from "$AGENT_PACKAGE" sqlwhy-agent --project project.toml)
-          "${agent[@]}" --describe | jq -e '[.tools[].name] == ["list_checks", "run_checks"]'
-          "${agent[@]}" --call list_checks <<< '{}' | jq -e '[.checks[].name] == ["orders"]'
+          "${agent[@]}" --describe | jq -se '
+            length == 1 and [.[0].tools[].name] == ["list_checks", "run_checks"]'
+          "${agent[@]}" --call list_checks <<< '{}' | jq -se '
+            length == 1 and (.[0].checks | length == 1 and
+              (.[0] | .name == "orders" and .type == "audit" and .expected_rows == 1))'
           "${agent[@]}" --call run_checks <<< '{}' > result.json
-          jq -e '.failed_checks == 1 and .checks[0].result.violation_count == 1' result.json
+          jq -se 'length == 1 and (.[0] |
+            .failed_checks == 1 and (.checks | length) == 1 and
+            (.checks[0] | .name == "orders" and .type == "audit" and .passed == false and
+              .result.expected_rows == 1 and .result.violation_count == 1))' result.json
 
           uv run --no-project --with "$AGENT_PACKAGE" python - <<'PY'
           import asyncio
