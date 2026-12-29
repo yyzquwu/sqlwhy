@@ -31,6 +31,13 @@ def assert_parity(con, sql, key, source_sql, report_key, expected_rows):
     return result
 
 
+def test_identity_alias_survives_ordered_trace():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE t AS SELECT * FROM (VALUES (1), (2), (2), (NULL)) v(id)")
+        report = "WITH a AS (SELECT id AS id FROM t WHERE id > 1) SELECT id FROM a ORDER BY id"
+        assert_parity(con, report, "id", "SELECT id FROM t", "id", 1)
+
+
 @pytest.mark.parametrize("order", ['"order by" DESC NULLS FIRST, 1', "ALL DESC", "2 NULLS LAST"])
 def test_order_changes_neither_counts_nor_evidence(order):
     base = """SELECT o.id, p.status AS "order by" FROM orders o
