@@ -82,7 +82,7 @@ uvx --python 3.12 --from 'sqlwhy[mcp]==2.3.0' sqlwhy-agent --project /absolute/p
 - A refused batch returns no results. If present, the value of `next` (MCP `Next:`) is the whole argument object for `run_checks`. Otherwise stop. Use `retry` after correcting the refused check.
 - Python callers can import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. Use `err.next_call` if present. After fixing the refused check, retry with `run_checks(project, **err.retry)`.
 
-For example, if a second check uses `DISTINCT` and is refused, copy the value of `next` as the request body to rerun `orders`:
+If you add a second check that uses `DISTINCT`, `run_checks` with `{}` refuses the batch and returns this `next` value to rerun `orders`:
 
 ```json
 {"names":["orders"],"limit":3}
@@ -149,7 +149,7 @@ sqlwhy diff previous_discounts current_discounts --db warehouse.duckdb --key cod
 
 By default the diff compares the number of rows for each key, ignoring row order. Use `--after-key` if the candidate renamed the key. Corresponding columns must have matching supported DuckDB types. Text comparisons use exact UTF-8 bytes.
 
-With `--value`, sqlwhy compares how often each value occurs within a key, including duplicates and NULLs. In the Shopify fixture, the discount for `save5` changed from 10 to 5 while each report still had one row. The key appears in `modified_keys`. [Executable comparison](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/tests/test_diff_values.py)
+With `--value`, sqlwhy compares how often each value occurs within a key, including duplicates and NULLs. In the Shopify fixture, the discount for `save5` changed from 10 to 5 while each report still had one row. In the JSON output, `modified_keys` is 1 and the first example identifies `save5`. [Executable comparison](https://github.com/yyzquwu/sqlwhy/blob/v2.3.0/tests/test_diff_values.py)
 
 ## Run checks in CI
 
