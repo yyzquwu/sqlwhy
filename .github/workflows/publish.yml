@@ -10,8 +10,8 @@ concurrency:
 
 env:
   RELEASE_SHA256: |
-    796b00c71b9cc475cf006569bcfe4c569d81e929e5c01822a88792d0e68e0c53  sqlwhy-2.1.0-py3-none-any.whl
-    571be66e5e26cafa2fc2b2f2ca40d04bbe4d9875f908472d6fb1b74c83b6ec88  sqlwhy-2.1.0.tar.gz
+    522929657b39bb0c0ef7bcf9b7a7f3926fd4406a1fa23678b2db3adf2747c116  sqlwhy-2.1.0-py3-none-any.whl
+    aaf33a1ed334c736b0de848661e2e85645169343f56073ea290bc711287b164a  sqlwhy-2.1.0.tar.gz
 
 jobs:
   verify:
@@ -30,7 +30,7 @@ jobs:
           tag=v2.1.0
           commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
             --jq '.object | select(.type == "commit") | .sha')
-          if [[ $commit != b8644c4c464776f58e886913b6f51bc38c1a25a6 ]]; then
+          if [[ $commit != 3e7ffde364c36ced96ef705087e682e01d5fb8aa ]]; then
             echo "::error::$tag does not point to the pinned release commit"
             exit 1
           fi
