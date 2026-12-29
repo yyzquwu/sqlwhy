@@ -296,6 +296,23 @@ def _using_join(join, right, kind, tokens, start, sql):
                 len(right.parts) > 1, condition, using), end + 1
 
 
+def _join_kind(join, has_using):
+    if join.method:
+        raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type",
+                                  _hint="natural" if join.method == "NATURAL" else None)
+    if _extra(join, {"this", "side", "kind", "on", "using"}):
+        raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason="join_type")
+    if (join.side, join.kind) in {("", ""), ("", "INNER")}:
+        return "inner"
+    if (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
+        return "left"
+    if not has_using:
+        raise UnsupportedSQLShape("Only INNER JOIN and LEFT JOIN are supported", reason="join_type")
+    name = " ".join(part for part in (join.side, join.kind, "JOIN") if part)
+    raise UnsupportedSQLShape(f"{name} is unsupported. Only INNER JOIN and LEFT JOIN are supported",
+                              reason="join_type", _hint="right" if join.side == "RIGHT" else None)
+
+
 def _bind_using(connection, plan, prefix):
     if connection is None or not plan.joins or not plan.joins[0].using:
         return
@@ -355,26 +372,17 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     joins = stmt.args.get("joins", [])
     if any(join.args.get("using") == [] for join in joins):
         raise _using_syntax()
-    if len(joins) > 1 and not all(join.args.get("using") for join in joins):
-        if any(join.args.get("using") for join in joins):
-            raise UnsupportedSQLShape("Mixed joins can leave ambiguous USING columns. Use one join per CTE.",
-                                      reason="multiple_joins", _hint="mixed")
+    has_using = any(join.args.get("using") for join in joins)
+    kinds = [_join_kind(join, has_using) for join in joins]
+    if len(joins) > 1 and not has_using:
         raise UnsupportedSQLShape("Only one JOIN is supported", reason="multiple_joins")
+    if len(joins) > 1 and not all(join.args.get("using") for join in joins):
+        raise UnsupportedSQLShape("Mixed joins can leave ambiguous USING columns. Use one join per CTE.",
+                                  reason="multiple_joins", _hint="mixed")
     start = _after_table(base, tokens)
     parsed = []
     names = {base.alias_or_name.translate(_FOLD)}
-    for join in joins:
-        if join.method:
-            raise UnsupportedSQLShape(f"{join.method} JOIN is unsupported", reason="join_type",
-                                      _hint="natural" if join.method == "NATURAL" else None)
-        if _extra(join, {"this", "side", "kind", "on", "using"}):
-            raise UnsupportedSQLShape("JOIN modifiers are unsupported", reason="join_type")
-        if (join.side, join.kind) in {("", ""), ("", "INNER")}:
-            kind = "inner"
-        elif (join.side, join.kind) in {("LEFT", ""), ("LEFT", "OUTER")}:
-            kind = "left"
-        else:
-            raise UnsupportedSQLShape("Only INNER JOIN and LEFT JOIN are supported", reason="join_type")
+    for join, kind in zip(joins, kinds, strict=True):
         right = _table(join.this, "JOIN", token_types)
         alias = right.alias_or_name.translate(_FOLD)
         if alias in names:

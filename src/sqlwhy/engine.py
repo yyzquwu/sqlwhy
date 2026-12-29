@@ -9,7 +9,9 @@ from decimal import Context, Decimal, InvalidOperation
 import duckdb
 
 from .chain import ChainStep, _label, parse_chain, trace_sql
-from .query import _FOLD, Join, Query, UnsupportedSQLShape, _projected_keys, _with_context, needs_native_guard, parse_query
+from .query import (
+    _FOLD, Join, Query, UnsupportedSQLShape, _bind_using, _projected_keys, _with_context, needs_native_guard, parse_query,
+)
 
 _ID = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
 _KEY = re.compile(rf"(?:(?P<qual>{_ID})\s*\.\s*)?(?P<col>{_ID})")
@@ -161,15 +163,8 @@ def _scan(plan: Query, key_filter: str, columns: list[str], native_only=False, t
         suffix = str(index) if index else ""
         source = _cte_name("source" + suffix, plan, relations)
         unmatched = _cte_name("unmatched" + suffix, plan, relations)
-        if index:
-            # DuckDB can push a later ANTI comparison (including casts) below
-            # a preceding INNER join. A LEFT join preserves that boundary.
-            # Every USING match has a non-NULL right value for every listed name.
-            right_key = f"{_quote(step.right_alias)}.{_quote(min(step.using))}"
-            misses = (f"{left} LEFT JOIN {step.right_sql} {step.condition}\n"
-                      f"{key_filter} AND {right_key} IS NULL")
-        else:
-            misses = f"{left} ANTI JOIN {step.right_sql} {step.condition}\n{key_filter}"
+        # Generated columns can be non-NULL even on a null-extended right row.
+        misses = f"{left} ANTI JOIN {step.right_sql} {step.condition}\n{key_filter}"
         ctes.extend([
             f"{source} AS (SELECT 1 FROM {left} {key_filter})",
             f"{unmatched} AS (SELECT 1 FROM {misses})",
@@ -512,6 +507,8 @@ def _bind_chain(connection, steps, key, key_column=_key_columns):
                 key_col = key_column(plan, key, source_names)
                 names, types = _key_metadata(connection, plan, key_col)
                 aliases = [(name,) for name in names]
+            # Bind USING only after earlier CTEs have passed their own DESCRIBE.
+            _bind_using(connection, plan, prefix)
             report = connection.execute(f"DESCRIBE {step.statement_sql}").fetchall()
             right = tuple(_columns(connection, join.right_sql, prefix) for join in plan.joins)
             outputs = [column[0] for column in report]

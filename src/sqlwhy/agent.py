@@ -34,6 +34,7 @@ _DETAIL_HINTS = {
     "subquery": "Cannot trace this subquery. " + _DIFF_HINT,
     "using_syntax": "Ask the owner for parenthesized column names, for example USING (k).",
     "using": "Ask the owner to check that each USING name exists unambiguously on both sides with comparable types.",
+    "right": "Cannot trace RIGHT JOIN. Only inner and left joins are traceable. " + _DIFF_HINT,
     "natural": "Cannot trace NATURAL JOIN. " + _DIFF_HINT,
     "mixed": "Ask the owner for one join per CTE with unique names for shared columns.",
     "plus": _PlusMacroError.message + " " + _DIFF_HINT,

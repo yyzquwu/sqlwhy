@@ -6,7 +6,7 @@ from functools import cache
 from sqlglot.errors import TokenError
 from sqlglot.tokens import TokenType as TT
 
-from .query import Query, UnsupportedSQLShape, _DUCKDB, _FOLD, _bind_using, _check_plus_macro, _with_context, parse_query
+from .query import Query, UnsupportedSQLShape, _DUCKDB, _FOLD, _check_plus_macro, _with_context, parse_query
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,12 +91,6 @@ def _plan(sql, spans, names, connection):
                                       reason="cte")
         previous = step.name
         steps.append(step)
-    # Resolve physical lookups only after rejecting forward CTE references.
-    for step in steps:
-        try:
-            _bind_using(connection, step.query, step.prefix_sql)
-        except UnsupportedSQLShape as err:
-            raise _with_context(err, f"{_label(step.name)}: {err}") from err
     return tuple(steps)
 
 

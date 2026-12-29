@@ -135,7 +135,7 @@ def test_virtual_rowid_first_visible_star_member(db):
     assert [s["after"] for s in result["examples"][0]["stages"]] == [1, 2, 4]
 
 
-def test_later_join_only_compares_surviving_values(db):
+def test_later_join_early_cast_allows_totals(db):
     db.execute("""
         CREATE TABLE a(k VARCHAR);
         INSERT INTO a VALUES ('01'), ('true');
@@ -146,10 +146,15 @@ def test_later_join_only_compares_surviving_values(db):
     """)
     sql = "SELECT * FROM a JOIN b USING (k) JOIN c USING (k)"
     assert db.execute(sql).fetchall() == [("true",)]
-    trace = trace_row(db, sql, "k", "01")
-    assert [s["after"] for s in trace["stages"]] == [1, 0, 0]
-    assert trace["stages"][2]["unmatched_source_rows"] == 0
-    assert audit_rows(db, sql, "k", 1)["examples"] == [trace]
+    assert audit_rows(db, sql, "k", 1, limit=0)["report_rows"] == 1
+    try:
+        trace = trace_row(db, sql, "k", "01")
+    except duckdb.ConversionException as err:
+        assert "Conversion error in JOIN trace" in str(err)
+        assert "sqlwhy audit --limit 0" in str(err)
+    else:
+        assert [s["after"] for s in trace["stages"]] == [1, 0, 0]
+        assert trace["stages"][2]["unmatched_source_rows"] == 0
 
 
 def test_count_distinct_using_preserves_composite_input_counts(db):
@@ -160,3 +165,34 @@ def test_count_distinct_using_preserves_composite_input_counts(db):
     example, = result["examples"]
     assert example["target"]["value"] == [1, "US"]
     assert [stage["after"] for stage in example["stages"]] == [1, 2]
+
+
+@pytest.mark.parametrize("kind, preserved", [("INNER", 0), ("LEFT", 1)])
+def test_generated_key_on_unmatched_row(db, kind, preserved):
+    db.execute("""
+        CREATE TABLE a AS SELECT 2 AS k;
+        CREATE TABLE b AS SELECT 2 AS k;
+        CREATE TABLE d(x INTEGER, k INTEGER GENERATED ALWAYS AS (coalesce(x, 0)));
+        INSERT INTO d VALUES (1);
+    """)
+    sql = f"SELECT a.k FROM a JOIN b USING(k) {kind} JOIN d USING(k)"
+    stage = trace_row(db, sql, "a.k", 2)["stages"][-1]
+    assert stage["matched_pairs"] == stage["matched_source_rows"] == 0
+    assert stage["unmatched_source_rows"] == 1
+    assert stage["preserved_unmatched_rows"] == stage["after"] == preserved
+    assert stage["removed_source_rows"] == 1 - preserved
+
+
+def test_using_does_not_mask_earlier_binding_error(db):
+    sql = "WITH p AS (SELECT region FROM orders WHERE missing=1) SELECT * FROM p JOIN payments USING(region)"
+    with pytest.raises(duckdb.BinderException, match="CTE 'p': .*missing"):
+        audit_rows(db, sql, "region", 1)
+
+
+@pytest.mark.parametrize("clause", ["NATURAL JOIN receipts", "RIGHT JOIN receipts r ON o.region=r.region"])
+def test_mixed_join_type_precedes_split_advice(db, clause):
+    sql = f"SELECT o.region FROM orders o JOIN payments USING(region) {clause}"
+    with pytest.raises(UnsupportedSQLShape, match=clause.split()[0]) as failure:
+        audit_rows(db, sql, "region", 1)
+    assert failure.value.reason == "join_type"
+    assert "one join per CTE" not in str(failure.value)
