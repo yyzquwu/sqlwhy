@@ -114,7 +114,7 @@ Reason codes apply to unsupported shapes the parser can read. For example, DuckD
 
 A refused batch returns no results. Run `next` (MCP `Next:`, Python `err.next_call`) if present. It keeps the original limit and all other selected checks, including earlier ones. For `example_trace`, totals succeeded and tracing examples failed. Run `retry` immediately for totals with `limit: 0`. For other errors, correct the refused check before retrying. Check errors without a reason also tell you to stop and keep the retry arguments for use after correction.
 
-The 2.1.0 codes remain stable. When a newly supported feature exposes another restriction, the code reflects the earlier refusal and the hint describes the current restriction. LIMIT/OFFSET still report `other` and expression subqueries report `expression`, with more specific hints. Input checks cannot verify totals, ranks or top-N membership.
+The 2.1.0 codes remain stable. When a newly supported feature exposes another restriction, the code names that restriction. LIMIT/OFFSET still report `other` and expression subqueries report `expression`, with more specific hints. Input checks cannot verify totals, ranks or top-N membership.
 
 - `invalid_key` identifies missing, malformed or unknown audit source keys on selection. A source key lost in projection still reports `key_projection`.
 - `expression` covers unsupported scalar expressions, including function calls, operators, predicates and casts. DuckDB aggregates the parser does not recognize, such as `product`, also report `expression` unless they have a `FILTER` clause.

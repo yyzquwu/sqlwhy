@@ -6,7 +6,6 @@ import duckdb
 
 from ._logging import suppress_sqlglot_logs
 from .audit import GROUP_SCOPE, _ExampleFailure
-from .chain import parse_chain
 from .diff import _diff_scope
 from .engine import _key_columns, _parts
 from .files import load_sql
@@ -209,23 +208,6 @@ def _audit_hint(err, reason, args):
     return hint
 
 
-def _stable_reason(args, reason):
-    # Only on refusal, replay the 2.3 parser boundaries without binding or running SQL.
-    # The current diagnostic still supplies the actionable hint.
-    sql = args.get("sql")
-    if not isinstance(sql, str) or ("using" not in sql.lower() and not args.get("before_group_by")):
-        return reason
-    grouped = args.get("before_group_by", False)
-    try:
-        if grouped or parse_chain(sql, legacy=True) is None:
-            parse_query(sql, before_group_by=grouped, legacy=True)
-    except UnsupportedSQLShape as old:
-        return old.reason
-    except ValueError:
-        pass
-    return reason
-
-
 def _execution_error(failure, limit, checks):
     err = failure.error if isinstance(failure, _CheckFailure) else failure
     if isinstance(failure, _CheckFailure) and isinstance(err, _ExampleFailure) and _check_specific(err):
@@ -242,8 +224,6 @@ def _execution_error(failure, limit, checks):
         if grouped and err._hint != "no_group" and _DIFF_HINT not in hint:
             hint = _DIFF_HINT + " " + hint
         hint = hint.format(diff=_DIFF_ACTION)
-        if not isinstance(err, _PlusMacroError):
-            reason = _stable_reason(args, reason)
     else:
         hint = None
         message = "Cannot execute checks. Verify configured sources, queries and columns."

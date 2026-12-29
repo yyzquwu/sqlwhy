@@ -210,7 +210,7 @@ def _check_plus_macro(connection):
         raise _PlusMacroError(_PlusMacroError.message, reason="expression")
 
 
-def _group_boundary(stmt, tokens, sql, legacy):
+def _group_boundary(stmt, tokens, sql):
     group = stmt.args.get("group")
     if (not group or not group.expressions or group.args.get("all") is not None or _extra(group, {"expressions"})
             or any(isinstance(col, (exp.Rollup, exp.Cube, exp.GroupingSets)) for col in group.expressions)
@@ -230,7 +230,7 @@ def _group_boundary(stmt, tokens, sql, legacy):
                                       and not _extra(expr.this, set())):
                 continue
             # DISTINCT applies inside COUNT only. The input query retains every joined row.
-            if not legacy and isinstance(expr, exp.Count) and isinstance(expr.this, exp.Distinct):
+            if isinstance(expr, exp.Count) and isinstance(expr.this, exp.Distinct):
                 distinct = expr.this
                 if (not _extra(distinct, {"expressions"}) and len(distinct.expressions) == 1
                         and _column(distinct.expressions[0])):
@@ -306,7 +306,7 @@ def _bind_using(connection, plan, prefix):
 
 
 def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_macro,
-                before_group_by=False, defer_using=False, legacy=False) -> Query:
+                before_group_by=False, defer_using=False) -> Query:
     """Extract one SELECT while preserving the original join and filter semantics."""
     try:
         tokens = _DUCKDB.tokenize(sql)
@@ -342,7 +342,7 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
         if before_group_by and not stmt.args.get("group") and not limited and extra != "DISTINCT":
             hint = "no_group"
         raise UnsupportedSQLShape(f"SELECT {extra} clauses are unsupported", reason=reason, _hint=hint)
-    group_start = _group_boundary(stmt, tokens, sql, legacy) if before_group_by else None
+    group_start = _group_boundary(stmt, tokens, sql) if before_group_by else None
     src = stmt.args.get("from_")
     if not src or _extra(src, {"this"}):
         raise UnsupportedSQLShape("SELECT must have one base table in FROM", reason="source")
@@ -351,12 +351,10 @@ def parse_query(sql: str, *, connection=None, prefix="", check_plus=_check_plus_
     base = _table(src.this, "FROM", token_types)
     joins = stmt.args.get("joins", [])
     has_using = any(join.args.get("using") for join in joins)
-    # Preserve the first refusal code from 2.3 even when a more specific hint applies.
+    # Unsupported join types keep their 2.3 codes. The hint names the type.
     join_reason = "join_condition" if has_using else "join_type"
     if len(joins) > 1:
         join_reason = "multiple_joins"
-    if legacy and join_reason != "join_type":
-        raise UnsupportedSQLShape(reason=join_reason)
     if any(join.args.get("using") == [] for join in joins):
         raise _using_syntax(join_reason)
     kinds = [_join_kind(join, join_reason) for join in joins]

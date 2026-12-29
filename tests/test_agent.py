@@ -420,7 +420,7 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
     sql.write_text("SELECT count(DISTINCT id) FROM orders o JOIN payments USING (order_id) GROUP BY id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert failure.value.reason == "aggregate"
+    assert failure.value.reason == "join_condition"
     assert "USING" in failure.value.hint
     assert 'value = "MEASURE"' in failure.value.hint
     assert "full group key in both outputs" in failure.value.hint
@@ -430,7 +430,7 @@ def test_grouped_distinct_count_and_using_recovery(tmp_path):
     sql.write_text("SELECT count(DISTINCT o.id) FROM orders o RIGHT JOIN payments p ON o.id=p.id GROUP BY o.id")
     with pytest.raises(CheckError) as failure:
         run_checks(cfg, ["after"])
-    assert failure.value.reason == "aggregate"
+    assert failure.value.reason == "join_type"
     assert "Only inner and left joins" in failure.value.hint
 
 
@@ -584,8 +584,7 @@ def test_using_forward_cte_preserves_other_checks(tmp_path):
     """)
     with pytest.raises(CheckError) as failure:
         run_checks(cfg)
-    assert failure.value.reason == "join_condition"
-    assert "CTE structure" in failure.value.hint
+    assert failure.value.reason == "cte"
     assert failure.value.next_call == {"names": ["after"], "limit": 3}
     assert run_checks(cfg, **failure.value.next_call)["failed_checks"] == 0
 
@@ -596,9 +595,9 @@ def test_using_forward_cte_preserves_other_checks(tmp_path):
     ("JOIN payments p USING(id) NATURAL JOIN payments q", "multiple_joins", "NATURAL JOIN"),
     ("JOIN payments p USING(id) RIGHT JOIN payments q ON o.id=q.id", "multiple_joins", "RIGHT JOIN"),
     ("JOIN payments p ON o.id=p.id RIGHT JOIN payments q ON o.id=q.id", "multiple_joins", "RIGHT JOIN"),
-    ("JOIN payments p USING(id) LEFT JOIN payments q USING(missing)", "multiple_joins", "each USING name"),
+    ("JOIN payments p USING(id) LEFT JOIN payments q USING(missing)", "join_condition", "each USING name"),
 ])
-def test_legacy_join_reasons_keep_specific_hint(tmp_path, joins, reason, hint):
+def test_unsupported_joins_keep_codes_and_name_the_type(tmp_path, joins, reason, hint):
     folder = copytree(DEMO.parent, tmp_path / "audit")
     (folder / "cte_report.sql").write_text(f"SELECT o.id FROM orders o {joins}")
     with pytest.raises(CheckError) as failure:
