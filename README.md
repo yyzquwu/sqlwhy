@@ -1,8 +1,8 @@
 # sqlwhy
 
-**sqlwhy finds the join or filter that dropped or duplicated rows in a DuckDB report**, even when the total row count looks right.
+**sqlwhy finds the DuckDB join or filter that dropped or duplicated rows**, even when the total count looks right.
 
-Audit every key, trace one ID through common table expressions (CTEs), or compare two saved outputs.
+Audit every key, trace one ID through common table expressions (CTEs), or compare saved outputs.
 
 ## Try the two-order example
 
@@ -12,7 +12,7 @@ Run the self-contained demo from any directory with [uv](https://docs.astral.sh/
 uvx --python 3.12 sqlwhy demo cte-audit
 ```
 
-Expect **2 violations** and exit code **1**. Two orders go in. Both output rows belong to order 41.
+Expect **2 violations** and exit **1**. Both output rows belong to order 41.
 
 | Order | Source rows | After the left join | After `WHERE status = 'settled'` |
 | --- | ---: | ---: | ---: |
@@ -20,11 +20,11 @@ Expect **2 violations** and exit code **1**. Two orders go in. Both output rows 
 | 42 | 1 | 1 | 0 |
 | **Total** | **2** | **3** | **2** |
 
-Order 41 has two settled payments. Order 42 has none, so its status is SQL `NULL` and the filter drops the order. The repair joins to the primary payment and keeps unpaid orders.
+Order 41 has two settled payments. Order 42 has none, so the filter drops it on a `NULL` status. The repair joins to the primary payment and keeps unpaid orders.
 
-![Terminal demo of sqlwhy finding a duplicated order and a missing order, then passing the repaired report](https://raw.githubusercontent.com/yyzquwu/sqlwhy/v2.4.0/docs/audit.gif)
+![Terminal demo of sqlwhy finding a duplicated order and a missing order, then passing the repaired report](https://raw.githubusercontent.com/yyzquwu/sqlwhy/v2.5.0/docs/audit.gif)
 
-[Broken SQL](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/examples/audit/cte_broken.sql) · [Repaired SQL](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/examples/audit/cte_report.sql) · [CLI, suite format and Python API contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/docs/contracts.md)
+[Broken SQL](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/examples/audit/cte_broken.sql) · [Repaired SQL](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/examples/audit/cte_report.sql) · [CLI, suite format and Python API contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/docs/contracts.md)
 
 ## Install
 
@@ -39,10 +39,10 @@ sqlwhy requires DuckDB `>=1.5.6,<1.6`. For other versions, export CSV or Parquet
 
 ## Check an agent's SQL change
 
-Start in an empty directory with a Python 3.11+ virtual environment. The filter drops order 2.
+In an empty directory with a Python 3.11+ virtual environment, try a filter that drops order 2.
 
 ```sh
-python -m pip install sqlwhy==2.4.0
+python -m pip install sqlwhy==2.5.0
 printf 'id\n1\n2\n' > orders.csv
 echo 'SELECT id FROM orders WHERE id = 1' > report.sql
 cat > sqlwhy.toml <<'TOML'
@@ -62,27 +62,27 @@ echo '{}' | sqlwhy-agent --project sqlwhy.toml --call list_checks
 echo '{"names":["orders"]}' | sqlwhy-agent --project sqlwhy.toml --call run_checks
 ```
 
-`list_checks` shows the `orders` audit with `expected_rows: 1`. `run_checks` returns `failed_checks: 1`, `passed: false` and `violation_count: 1`. Completed calls exit 0. Use `sqlwhy check` for a failing CI exit code.
+`list_checks` shows `orders` with `expected_rows: 1`. `run_checks` returns `failed_checks: 1`, `passed: false` and `violation_count: 1`. Completed calls exit 0. Use `sqlwhy check` for CI.
 
-Point `--project` at a trusted suite with non-sensitive names. Use names from `list_checks` or omit `names` to run all checks in one read-only snapshot. Calls accept no SQL or paths. Results omit keys, values, SQL and filenames.
+Choose a trusted `--project` with non-sensitive names. Select names from `list_checks` or omit `names` for all checks in one read-only snapshot. Calls accept no SQL or paths. Results omit keys, values, SQL and filenames.
 
 For [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools), replace the example path with the absolute path to your TOML file.
 
 ```sh
-uvx --python 3.12 --from 'sqlwhy[mcp]==2.4.0' sqlwhy-agent --project /absolute/path/to/sqlwhy.toml --mcp
+uvx --python 3.12 --from 'sqlwhy[mcp]==2.5.0' sqlwhy-agent --project /absolute/path/to/sqlwhy.toml --mcp
 ```
 
 ```json
-{"mcpServers":{"sqlwhy":{"command":"uvx","args":["--python","3.12","--from","sqlwhy[mcp]==2.4.0","sqlwhy-agent","--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
+{"mcpServers":{"sqlwhy":{"command":"uvx","args":["--python","3.12","--from","sqlwhy[mcp]==2.5.0","sqlwhy-agent","--project","/absolute/path/to/sqlwhy.toml","--mcp"]}}}
 ```
 
 - Even a partial run loads all configured sources.
 - Limits are 32 checks, 128 characters per name and 0–5 examples per check (default 3). Examples show up to eight stage changes. Totals cover all keys.
-- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 on stderr. Recognized unsupported SQL shapes and invalid audit keys include a [reason code](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/docs/contracts.md#agent-errors) and a hint in `error`. MCP includes both in error text.
+- `--call` reads one UTF-8 JSON object up to 64 KiB. Errors exit 2 on stderr. For recognized unsupported SQL or invalid audit keys, read the [reason](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/docs/contracts.md#agent-errors) and hint in `error`. MCP shows both.
 - A refused batch returns no results. If present, `next` (MCP `Next:`) is the whole argument object for `run_checks`. For `example_trace`, run `retry` immediately with its supplied `limit: 0` for totals. Otherwise correct the check before retrying.
 - Import `list_checks`, `run_checks` and `CheckError` from `sqlwhy.agent`. Use `err.next_call` if present. Follow the hint for `run_checks(project, **err.retry)`.
 
-If you add a second check that uses `SELECT DISTINCT`, `run_checks` with `{}` refuses the batch and returns this `next` value to rerun `orders`:
+Add a second check using `SELECT DISTINCT` and `run_checks` with `{}` refuses the batch. Its `next` value reruns `orders`:
 
 ```json
 {"names":["orders"],"limit":3}
@@ -90,7 +90,7 @@ If you add a second check that uses `SELECT DISTINCT`, `run_checks` with `{}` re
 
 ## Audit every key
 
-For repository examples, start in the unpacked [source distribution](https://pypi.org/project/sqlwhy/2.4.0/#files). On identical inputs the first audit exits 1, the second 0.
+Start repository examples in the unpacked [source distribution](https://pypi.org/project/sqlwhy/2.5.0/#files). The broken audit exits 1, the repair 0.
 
 ```sh
 (
@@ -100,21 +100,35 @@ For repository examples, start in the unpacked [source distribution](https://pyp
 )
 ```
 
-Substitute your report, database and source key:
+With your own database:
 
 ```sh
 sqlwhy audit report.sql --db warehouse.duckdb --key o.id --expect-rows 1
 ```
 
-An ordinary audit checks **each distinct key** from the leftmost table. Carry each column directly through every SELECT under a unique name, e.g. `o.id AS order_id`. Three surviving rows with the same key count as three. Missing keys count as zero. An empty source has no keys.
+Check **each distinct source key** from the leftmost table. Project each component directly under a unique name at every step on its path, e.g. `o.id AS order_id`. Three surviving rows count as three, missing keys as zero. An empty source has no keys.
 
-Expect one row only if every source key should survive once. Intentional exclusions count as violations too.
+Expect one only if every key should survive once. Intentional exclusions count too.
 
-The CLI counts all violations in one snapshot and explains up to five failing keys by default, NULLs first. Use `--limit 0` for counts only or `--json` for full example stages.
+One snapshot covers all violations. By default the CLI explains up to five failing keys, NULLs first. Use `--limit 0` for totals or `--json` for full example stages.
+
+### dbt-style imports
+
+Import two tables in either order without joins, filters or sorting. Join them once in a third CTE with `ON` or `USING`, then continue linearly. Audit the left import with `--key id` here.
+
+```sql
+WITH o AS (SELECT id FROM orders),
+     p AS (SELECT order_id, status FROM payments),
+     joined AS (
+       SELECT o.id, COALESCE(p.status, 'unpaid') AS state
+       FROM o LEFT JOIN p ON o.id = p.order_id
+     )
+SELECT * FROM joined
+```
 
 ### Two-column keys
 
-For stock per SKU and site, audit or diff with `--key sku --key site`. Trace a pair with `--trace sku=A --trace site=NULL`. Use `key = ["sku", "site"]` in TOML and the same list in Python with matching trace values. Use distinct columns. Key comparisons match NULLs in the same position.
+Audit or diff with `--key sku --key site`. Trace with `--trace sku=A --trace site=NULL`. Use distinct columns in TOML (`key = ["sku", "site"]`) and Python (same list, matching trace values). NULLs match by position.
 
 **2.3.0 and earlier silently use only the last repeated `--key`, `--after-key` or `--trace`.**
 
@@ -126,7 +140,7 @@ For revenue by customer, add `--before-group-by` to check each order ID, even if
 sqlwhy audit revenue.sql --db warehouse.duckdb --key order_id --expect-rows 1 --before-group-by
 ```
 
-Set `before_group_by = true` in TOML or `before_group_by=True` in `audit_rows`. This [input audit](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/docs/contracts.md#optional-group-by-input-audit) requires a single SELECT with a plain final `GROUP BY`. Even with `COUNT(DISTINCT column)`, it counts duplicate inputs.
+Set `before_group_by = true` in TOML or `before_group_by=True` in `audit_rows`. This [input audit](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/docs/contracts.md#optional-group-by-input-audit) requires a single SELECT with a plain final `GROUP BY`. Even with `COUNT(DISTINCT column)`, it counts duplicate inputs.
 
 ## Trace one ID
 
@@ -137,33 +151,33 @@ sqlwhy examples/report.sql --table orders=examples/orders.csv --table payments=e
 
 The second command passes. Substitute `examples/payments_fanout.csv` for the payments file and it fails with `Expected row count 1, got 2.`
 
-- `--trace` accepts an unqualified key, the left table alias or an unambiguous base table name. Bare `NULL` means SQL NULL. Leading zeros in `0042` survive for text IDs.
-- Integer and DECIMAL keys require an exactly representable target. For example, `--trace id=1.1` on an INTEGER key exits 2. FLOAT and DOUBLE keys still use DuckDB’s nearest-value comparison.
+- Use a bare column, left table alias or unambiguous base table name. Bare `NULL` means SQL NULL. Text IDs retain leading zeros.
+- Integer and DECIMAL targets must be exact. For an INTEGER, `--trace id=1.1` exits 2. FLOAT and DOUBLE use DuckDB’s nearest value.
 - DATE and plain TIMESTAMP require exact strings or Python `date` or `datetime` targets. Invalid strings fail even on empty tables. DuckDB can round targets for other temporal types.
-- `--expect` checks `present`, `removed` or `source_absent`. Combine `--expect removed --expect-rows 0` to require that the ID existed in the source and disappeared.
+- `--expect` checks `present`, `removed` or `source_absent`. Require a source row that disappeared with `--expect removed --expect-rows 0`.
 - Filters normally show TRUE, FALSE and UNKNOWN counts with samples. If evaluating a guarded cast separately could fail, native counts mark discarded rows `UNCLASSIFIED`, with a `null` JSON breakdown and no samples.
-- Trace stage errors omit values because isolated stages can read other rows. Even when totals or an ordered report succeed, check the target type or run the step separately. For totals alone try `sqlwhy audit --limit 0`. Input file errors may quote lines.
+- Trace stage errors omit values. Isolated steps can read other rows and fail even when totals or ordered reports succeed. Check the target type or step separately. Try `sqlwhy audit --limit 0` for totals. Input errors may quote file lines.
 
 ## Compare two report outputs
 
-Use the same snapshot and include the full group key in both outputs. For `SELECT id, sum(v) AS total FROM a GROUP BY id`, key by `id`. Using the total as key can hide swaps between groups. For multiple rows per key, add a column like `lot` to catch swaps within groups.
+Export both reports from one snapshot with the full group key. For totals by ID, key by ID. Keying by total can hide swaps between groups. Add a column like `lot` to distinguish individual rows and catch swaps within groups.
 
-Compare each measure separately with `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Substitute the column name. Repeating `--value` exits 2. Saved outputs can come from SQL beyond the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/README.md#scope).
+Even outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/README.md#scope), compare saved measures separately. Substitute each column in `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Repeating `--value` exits 2.
 
 ```sh
 sqlwhy diff old new --table old=before.parquet --table new=after.parquet --key order_id --value total
 sqlwhy diff previous_discounts current_discounts --db warehouse.duckdb --key code --value discount_amount
 ```
 
-Omit `--value` for key-only outputs like `SELECT DISTINCT id`. This counts rows per key and misses changed totals. A pass carries that warning in text, Markdown and agent `scope`.
+Omit `--value` for key-only outputs. This counts rows per key and misses changed totals. Passing checks warn in text, Markdown and agent `scope`.
 
-For renamed keys, supply one `--after-key` per column in matching order. Corresponding columns must have matching supported DuckDB types. Row order is ignored. Text comparisons use exact UTF-8 bytes.
+For renamed keys, repeat `--after-key` in matching order. Corresponding DuckDB types must match. Row order is ignored. Text comparisons use exact UTF-8 bytes.
 
-`--value` compares frequencies per key, including duplicates and NULLs. In the Shopify fixture, one discount changed from 10 to 5 with one row on each side. In the JSON output, `modified_keys` is 1 and the first example identifies `save5`. [Executable comparison](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/tests/test_diff_values.py)
+`--value` compares frequencies per key, including duplicates and NULLs. In the Shopify fixture, one discount changed from 10 to 5 with one row on each side. In the JSON output, `modified_keys` is 1 and the first example identifies `save5`. [Executable comparison](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/tests/test_diff_values.py)
 
 ## Run checks in CI
 
-Use one TOML suite with a DuckDB `database` or a `[tables]` map of CSV and Parquet files. Paths are relative to the suite. After installing sqlwhy, run all checks in one read-only transaction:
+Configure a DuckDB `database` or CSV/Parquet `[tables]` map. Paths are relative to the TOML file. After installation, run the suite in one read-only transaction:
 
 ```yaml
 - name: Check reports
@@ -171,7 +185,7 @@ Use one TOML suite with a DuckDB `database` or a `[tables]` map of CSV and Parqu
   run: sqlwhy check examples/audit/sqlwhy.toml --markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
-[Runnable suite](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/examples/audit/sqlwhy.toml) · [CI workflow](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/.github/workflows/test.yml) · [audit benchmark](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/benchmarks/README.md)
+[Runnable suite](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/examples/audit/sqlwhy.toml) · [CI workflow](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/.github/workflows/test.yml) · [audit benchmark](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/benchmarks/README.md)
 
 | Exit | Meaning |
 | ---: | --- |
@@ -205,22 +219,24 @@ The caller owns the connection and transaction. The CLI opens `--db` read-only o
 
 ## Scope
 
-Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains. Each step reads its predecessor and can add a row-level WHERE and INNER or LEFT joins. Use one `ON` equijoin on columns or one or more joins like `LEFT JOIN stock USING (sku, site)`. NULLs never match in joins. Split mixed forms into separate CTEs. Stages follow logical SQL order. Compound filters are explained together.
+Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains with the import exception above. Each subsequent step reads its predecessor. SELECT lists accept bare `COALESCE` with supported scalar arguments. Keep the source key direct.
 
-**New since 2.4.0:** A chain can also start with two independent table imports in either order, each without joins, filters or sorting, followed by a third CTE that joins them once with `ON` or `USING`. Audit the source key of the left import and continue with ordinary linear steps. Ordinary SELECT lists also accept built-in `COALESCE` alongside a directly projected source key.
+Use row-level WHERE and INNER or LEFT joins. Each SELECT accepts one `ON` equijoin on columns or one or more joins with `USING (sku, site)`. Mixed forms are unsupported. NULLs never match in joins. Stages follow logical SQL order and explain compound filters together.
 
-- Audit keys, composite trace keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/docs/contracts.md#python).
-- Ordinary audits (including suite checks) and traces accept `ORDER BY` in the final SELECT or a CTE. Sort by columns, output aliases, one-based positions or `ALL`, with optional `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Explicit sort expressions such as `CAST(...)` and `COLLATE` remain unsupported.
-- Only the optional input audit accepts plain `GROUP BY`. Other branches, window functions, QUALIFY, SELECT DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints fall outside the parser's scope. Use projection aliases to rename a key. Qualify ambiguous source columns in filters.
-- Traces measure survival before projection. Unordered traces skip SELECT-list conversion errors. Ordered traces evaluate the full report first because sorting can depend on computed values. DuckDB can push filters before casts, so isolated CTEs can fail even if the report succeeds.
+- Audit keys, composite trace keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/docs/contracts.md#python).
+- Ordinary audits and traces accept `ORDER BY` in final SELECTs and non-import CTEs. Sort by column, output alias, one-based position or `ALL`, optionally with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Computed sorts and `COLLATE` are unsupported.
+- Only the input audit accepts plain `GROUP BY`. Other branches, windows, QUALIFY, SELECT DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints remain unsupported. Qualify ambiguous filter columns.
+- Traces measure survival before projection. Unordered traces skip SELECT-list conversion errors. Ordered traces run the full report first. DuckDB can push filters before casts.
 
 Use trusted local queries and deterministic sources. Traces may include source values. Review examples before sharing them. [Report an unsupported SQL shape](https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml)
 
 ## How I checked it
 
-On synthetic data, sqlwhy traced missing rows in an MIT Open Learning report to mismatched platform names in an inner join. DuckDB ran a Stash query whose `SELECT DISTINCT` prevented tracing.
+On synthetic data, sqlwhy traced lost rows to an inner join on mismatched platform names in an MIT Open Learning report. A Stash query ran in DuckDB but `SELECT DISTINCT` prevented tracing.
 
-The [ten-case study](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/research/results.md) documents sources, reductions and counts. All ten reduced pre-fix examples were traceable. Two repairs still use unsupported SQL. These examples cannot estimate general coverage. See [dbt compilation and compatibility results](https://github.com/yyzquwu/sqlwhy/blob/v2.4.0/research/dbt/README.md).
+All ten reduced pre-fix examples in the [study](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/research/results.md) were traceable. Two repairs still use unsupported SQL. These cases cannot estimate general coverage. See also the [earlier dbt compilation examples](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/research/dbt/README.md).
+
+Of 161 public dbt models, 48 passed the SQL shape check, up from 34 with 2.4.0, but the sample favours one publisher and passing the shape check does not mean the model passed a full audit.
 
 ```sh
 python -m pip install -e ".[test]"
