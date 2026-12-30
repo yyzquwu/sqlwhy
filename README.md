@@ -106,7 +106,7 @@ With your own database:
 sqlwhy audit report.sql --db warehouse.duckdb --key o.id --expect-rows 1
 ```
 
-Check **each distinct source key** from the leftmost table. Project each component directly under a unique name at every step on its path, e.g. `o.id AS order_id`. Three surviving rows count as three, missing keys as zero. An empty source has no keys.
+Check **each distinct source key** from the leftmost table. Each step on the audited path must project each component directly under a unique name, e.g. `o.id AS order_id`. Three surviving rows count as three, missing keys as zero. An empty source has no keys.
 
 Expect one only if every key should survive once. Intentional exclusions count too.
 
@@ -114,7 +114,7 @@ One snapshot covers all violations. By default the CLI explains up to five faili
 
 ### dbt-style imports
 
-Import two tables in either order without joins, filters or sorting. Join them once in a third CTE with `ON` or `USING`, then continue linearly. Audit the left import with `--key id` here.
+The two imports can appear in either order and must have no joins, filters or sorting. A third CTE joins them once with `ON` or `USING`. Subsequent steps form a linear chain. Audit the left import with `--key id` here.
 
 ```sql
 WITH o AS (SELECT id FROM orders),
@@ -160,7 +160,7 @@ The second command passes. Substitute `examples/payments_fanout.csv` for the pay
 
 ## Compare two report outputs
 
-Export both reports from one snapshot with the full group key. For totals by ID, key by ID. Keying by total can hide swaps between groups. Add a column like `lot` to distinguish individual rows and catch swaps within groups.
+Compare outputs from one snapshot that contain the full group key. For totals by ID, key by ID. Keying by total can hide swaps between groups. If both outputs already contain a row identifier like `lot`, include it in the diff key to catch swaps within groups.
 
 Even outside the [trace scope](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/README.md#scope), compare saved measures separately. Substitute each column in `--value MEASURE`, TOML `value = "MEASURE"` or Python `diff_rows(..., value="MEASURE")`. Repeating `--value` exits 2.
 
@@ -219,14 +219,14 @@ The caller owns the connection and transaction. The CLI opens `--db` read-only o
 
 ## Scope
 
-Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains with the import exception above. Each subsequent step reads its predecessor. SELECT lists accept bare `COALESCE` with supported scalar arguments. Keep the source key direct.
+Ordinary audits and traces support plain DuckDB SELECTs and linear, nonrecursive `WITH` chains with the import exception above. Each subsequent step reads its predecessor. SELECT lists accept bare `COALESCE` with supported scalar arguments. Ordinary audits and CTE traces require a directly projected source key.
 
-Use row-level WHERE and INNER or LEFT joins. Each SELECT accepts one `ON` equijoin on columns or one or more joins with `USING (sku, site)`. Mixed forms are unsupported. NULLs never match in joins. Stages follow logical SQL order and explain compound filters together.
+Row-level WHERE and INNER or LEFT joins are supported. Each SELECT accepts one `ON` equijoin on columns or one or more joins with `USING (sku, site)`. Mixed forms are unsupported. NULLs never match in joins. Stages follow logical SQL order and explain compound filters together.
 
 - Audit keys, composite trace keys, diff keys and selected diff values support booleans, fixed-width integers, decimals, floating-point values, text, blobs, UUIDs, DATE and plain microsecond TIMESTAMP. Other temporal types and nested keys are unsupported in audit and diff. See the [Python contracts](https://github.com/yyzquwu/sqlwhy/blob/v2.5.0/docs/contracts.md#python).
-- Ordinary audits and traces accept `ORDER BY` in final SELECTs and non-import CTEs. Sort by column, output alias, one-based position or `ALL`, optionally with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Computed sorts and `COLLATE` are unsupported.
-- Only the input audit accepts plain `GROUP BY`. Other branches, windows, QUALIFY, SELECT DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints remain unsupported. Qualify ambiguous filter columns.
-- Traces measure survival before projection. Unordered traces skip SELECT-list conversion errors. Ordered traces run the full report first. DuckDB can push filters before casts.
+- Ordinary audits and traces accept `ORDER BY` in final SELECTs and non-import CTEs. Supported sort keys are columns, output aliases, one-based positions and `ALL`, optionally with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Computed sorts and `COLLATE` are unsupported.
+- Only the input audit accepts plain `GROUP BY`. Other branches, windows, QUALIFY, SELECT DISTINCT (including DISTINCT ON), LIMIT, OFFSET, FETCH, arbitrary functions, CTE column lists and materialization hints remain unsupported. Filter columns must be unambiguous. For an existing report, compare saved outputs with `diff` before editing SQL.
+- Traces measure survival before projection. Unordered traces skip conversion errors only in SELECT expressions that no later filter or join uses. Ordered traces run the full report first. DuckDB can push filters before casts.
 
 Use trusted local queries and deterministic sources. Traces may include source values. Review examples before sharing them. [Report an unsupported SQL shape](https://github.com/yyzquwu/sqlwhy/issues/new?template=unsupported-sql.yml)
 

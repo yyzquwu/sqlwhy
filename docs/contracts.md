@@ -4,9 +4,9 @@ The CLI runs locally. Use deterministic input tables or views built from the sam
 
 ## Upgrading from 2.4
 
-- Ordinary audits and traces accept [two table imports](#join-rules), [bare COALESCE in SELECT](#select-lists) and an unambiguous `SELECT id AS id FROM orders WHERE id > 1`. A previously refused report (exit 2) can now pass (0) or fail an expectation (1). Read completed JSON on stdout for both.
+- Ordinary audits and traces accept [two table imports](#join-rules) and [bare COALESCE in SELECT](#select-lists). Ordinary audits, traces and GROUP BY input audits now accept an unambiguous bare column aliased to itself and referenced in WHERE. For example, an input audit accepts `SELECT id AS id, count(*) FROM orders WHERE id > 1 GROUP BY id`. A previously refused report (exit 2) can now pass (0) or fail an expectation (1). Read completed JSON on stdout for both.
 - The join stage can include `lookup_cte`. Unsupported reports may expose a different restriction once an earlier one is lifted.
-- When DuckDB runs a report that sqlwhy cannot trace, compare saved outputs before editing SQL. Check each measure separately. Correct invalid keys, flags and broken joins first.
+- When DuckDB runs a report that sqlwhy cannot trace, compare saved outputs with `diff` before editing SQL. Check each measure separately. Invalid keys, flags and missing join conditions are input errors.
 
 ## Upgrading from 2.3
 
@@ -73,15 +73,17 @@ Explicit CSV and Parquet inputs (`[tables]` and `--table`) use only columns stor
 | `audit` | `sql`, `key`, `expect_rows` | `before_group_by` (boolean, default false) |
 | `diff` | `before`, `after`, `key` | `after_key`, `value` |
 
-Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. In ordinary audits and CTEs, project each component directly under a unique name along the audited path.
+Repeat `--key`, `--after-key` or `--trace KEY=VALUE` in order for a composite key. TOML accepts arrays of at least two distinct column names for `key` and `after_key`. Python also accepts tuples. Composite trace values must have the same length and order. JSON returns arrays for composite keys and their targets. Grouping and ordering apply per component, with NULL first and NULL equal to NULL. Ordinary audits and CTE traces require a direct projection of each component under a unique name along the audited path.
 
-Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. Include the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total or other column that matters, one check each. Omit it if the outputs hold nothing besides the key. A key-only diff counts rows per key and misses changed totals. If a key has several rows, add a column such as `lot` to the key to identify each row and catch values swapped between rows. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
+Audit keys refer to columns on the leftmost source before any rename. Diff keys name columns in each saved output. For renamed columns, supply all candidate columns in matching order with `after_key`. Relation names accept DuckDB-style quoted identifiers and up to three parts. Key and value arguments for diff take the actual column name, with shell quoting for spaces. A comparison by group requires the full group key in both saved outputs. For grouped reports set `value = "MEASURE"` in TOML or `value="MEASURE"` in Python. Replace `MEASURE` with each total or other column that matters, one check each. Omit it if the outputs hold nothing besides the key. A key-only diff counts rows per key and misses changed totals. If a key has several rows, include an existing column shared by both outputs, such as `lot`, in the diff key to identify each row and catch values swapped between rows. Row order is irrelevant. Equal-count changes in other columns are outside the comparison.
 
 ## SELECT lists
 
 Ordinary SELECT lists accept bare `COALESCE` with supported scalar arguments. A quoted call can be a macro and stays unsupported. Audits and CTE traces still require a directly projected source key.
 
-The same-name exception requires a single bare column with a unique alias. Qualified columns, unary `+` and computed expressions do not qualify. If WHERE means a source column that shares an alias, qualify the source column. To filter a computed value, project it first and filter in the next step:
+An unqualified name in WHERE that matches a SELECT alias is refused unless the alias is unique and repeats the same bare column name, as in `id AS id`. Qualified columns, unary `+` and computed expressions do not qualify. For an existing report, compare saved outputs with `diff` before editing SQL. Moving a filter can change which rows survive. For example, with `COALESCE(p.status, 'unpaid') AS status`, a same-step `WHERE status = 'unpaid'` tests the source column and excludes NULLs. An outer filter on the computed value includes those rows.
+
+For new SQL only, give the computed value a new, unique alias such as `state` and filter on it in the next step:
 
 ```sql
 WITH labelled AS (
@@ -94,9 +96,9 @@ This form keeps `id` direct. Bare `COALESCE` support excludes WHERE, explicit so
 
 ## Join rules
 
-Ordinary chains may begin with two independent single-table projections (including `*`) without filters, joins or ordering, then a third CTE joining them once with ON or USING. In either declaration order the left import supplies the source key and source stage, and the join stage identifies the right import in `lookup_cte`. Only unqualified table names can reference CTEs, so qualify a physical table that shares its import name (for example, `orders AS (SELECT * FROM main.orders)`). A table alias must not hide another CTE.
+Ordinary chains may begin with two independent single-table projections (including `*`) without filters, joins or ordering, then a third CTE joining them once with ON or USING. In either declaration order the left import supplies the source key and source stage, and the join stage identifies the right import in `lookup_cte`. Only unqualified table names can reference CTEs. A schema-qualified name identifies a physical table even when it shares the import name (for example, `orders AS (SELECT * FROM main.orders)`). A table alias must not hide another CTE.
 
-Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. List one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. Mixed ON and USING joins are unsupported. NATURAL joins are unsupported.
+Each SELECT can use one INNER or LEFT join with ON column equalities, or a sequence of INNER and LEFT joins with USING. USING takes one or more shared column names, for example `LEFT JOIN payments USING (order_id)`. Each name must bind on both sides. DuckDB allows a trailing comma and repeated names such as `USING (id, ID,)`. Mixed ON and USING joins are unsupported. NATURAL joins are unsupported.
 
 DuckDB compares all listed columns for equality. NULL never matches NULL. The merged column keeps the left value, type and spelling, including on unmatched LEFT rows. `*` shows each merged column at its first visible position. When a virtual left `rowid` joins a stored right `rowid`, the right column supplies that position. Qualified stars include all columns on that side. Use the left key or merged name for an audit. A qualified right column can appear in the report but cannot identify the source row. The same join rules apply to GROUP BY input audits within their existing SELECT and grouping limits.
 
@@ -117,8 +119,8 @@ input multiplicity only. It cannot verify totals, HAVING, grouped rows or
 whether the right rows survived. Use stable sources and a read-only transaction.
 The agent runs only the scope configured by the owner.
 
-Use a single SELECT with a final GROUP BY on column names and the usual
-source, join and filter restrictions. Project columns, simple SUM, AVG, MIN,
+This mode requires a single SELECT with a final GROUP BY on column names and the usual
+source, join and filter restrictions. The SELECT list can contain columns, simple SUM, AVG, MIN,
 MAX or COUNT of a column, COUNT(*) or `COUNT(DISTINCT column)`. The source key may be absent from
 the projection. CTEs, HAVING, GROUP BY ALL, grouping extensions, SELECT DISTINCT,
 FILTER, windows, ordering and limits are refused in this mode.
@@ -152,7 +154,7 @@ The 2.1.0 codes remain stable. When a newly supported feature exposes another re
 
 Ordinary audit, trace and suite checks accept `ORDER BY` in any otherwise supported SELECT, including a linear CTE. The two independent imports must be unordered. DuckDB binds column references (including `main.orders.id`), aliases, one-based positions and `ALL` and applies direction and NULL placement. Columns and positions can be parenthesized. `(1)` is a position. In `ORDER BY`, unary plus (including `+1` and `+id`) is unsupported. Elsewhere, `SELECT +id` still works for numeric keys. If any catalog on the connection contains a scalar macro named `+`, audit and trace reject both unary and binary `+` operators in the report with reason `expression`, even outside the active search path. Ordering adds no trace stage. After full evaluation, trace drops accepted sorts from every stage, and audit totals use the original report. Audit examples still follow source-key order.
 
-An unordered trace does not check whether other rows or SELECT expressions fail.
+An unordered trace can skip conversions in SELECT expressions unused by later filters or joins. A conversion needed by a later filter or join can still fail.
 
 Standalone ordered traces pay for the full report and sort on every call, even for one key. An alias, position or `ALL` can require a failing conversion on a different key. Binding errors retain DuckDB's diagnostics. If full-report execution fails, Python and the trace CLI report “The whole ordered report must run before one key can be traced. It failed. Run the report or sqlwhy audit to see the cause.” Audit and check retain DuckDB's execution diagnostics, which can include values and SQL. Agent JSON and MCP keep their count-only error contract.
 
